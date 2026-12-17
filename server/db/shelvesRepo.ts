@@ -1,11 +1,11 @@
 import type Database from 'better-sqlite3';
-import type { Placement, Shelf } from '../types.js';
-import { assertLayoutRevision, bumpLayoutRevision } from './revision.js';
+import { SHELF_LIMITS } from '../../src/shared/validation.js';
+import type { FullLibraryResponse, Placement, Shelf } from '../types.js';
 import {
-  getAllPlacements,
   replacePlacementsInTx,
-  validateShelvesInTx,
+  settleAndPersistShelvesInTx,
 } from './booksRepo.js';
+import { getFullLibrary } from './backupRepo.js';
 
 export const DEFAULT_SHELVES: Shelf[] = [
   {
@@ -85,25 +85,48 @@ function rowToShelf(row: ShelfRow): Shelf {
   };
 }
 
+function roundDim(n: number): number {
+  return Math.round(n * 100) / 100;
+}
+
 export function sanitizeShelfInput(raw: unknown): Shelf | null {
   if (!raw || typeof raw !== 'object') return null;
   const rec = raw as Record<string, unknown>;
   if (typeof rec.id !== 'string' || !rec.id.trim()) return null;
   if (typeof rec.name !== 'string' || !rec.name.trim()) return null;
 
+  const name = rec.name.trim().slice(0, SHELF_LIMITS.nameMaxLength);
+
   if (rec.type === 'rect') {
     const width = Number(rec.width);
     const height = Number(rec.height);
     const depth = Number(rec.depth);
-    if (!(width > 0 && height > 0 && depth > 0)) return null;
+    if (
+      !(
+        Number.isFinite(width) &&
+        width >= SHELF_LIMITS.rectWidthMinCm &&
+        width <= SHELF_LIMITS.rectWidthMaxCm &&
+        Number.isFinite(height) &&
+        height >= SHELF_LIMITS.rectHeightMinCm &&
+        height <= SHELF_LIMITS.rectHeightMaxCm &&
+        Number.isFinite(depth) &&
+        depth >= SHELF_LIMITS.depthMinCm &&
+        depth <= SHELF_LIMITS.depthMaxCm
+      )
+    ) {
+      return null;
+    }
     return {
       id: rec.id.trim(),
-      name: rec.name.trim(),
-      subtitle: typeof rec.subtitle === 'string' ? rec.subtitle.trim() : 'Rectangular',
+      name,
+      subtitle:
+        typeof rec.subtitle === 'string' && rec.subtitle.trim()
+          ? rec.subtitle.trim()
+          : 'Rectangular',
       type: 'rect',
-      width,
-      height,
-      depth,
+      width: roundDim(width),
+      height: roundDim(height),
+      depth: roundDim(depth),
     };
   }
 
@@ -116,33 +139,41 @@ export function sanitizeShelfInput(raw: unknown): Shelf | null {
     const tallSide = (rec.tallSide ?? rec.tall_side) === 'right' ? 'right' : 'left';
     if (
       !(
-        totalWidth > 0 &&
-        tallWidth > 0 &&
-        tallWidth < totalWidth &&
-        tallHeight > 0 &&
-        lowHeight > 0 &&
-        lowHeight < tallHeight &&
-        depth > 0
+        Number.isFinite(totalWidth) &&
+        totalWidth >= SHELF_LIMITS.lTotalWidthMinCm &&
+        totalWidth <= SHELF_LIMITS.lTotalWidthMaxCm &&
+        Number.isFinite(tallWidth) &&
+        tallWidth >= SHELF_LIMITS.lTallWidthMinCm &&
+        tallWidth < totalWidth - SHELF_LIMITS.lTallWidthMarginCm &&
+        Number.isFinite(tallHeight) &&
+        tallHeight >= SHELF_LIMITS.lTallHeightMinCm &&
+        tallHeight <= SHELF_LIMITS.lTallHeightMaxCm &&
+        Number.isFinite(lowHeight) &&
+        lowHeight >= SHELF_LIMITS.lLowHeightMinCm &&
+        lowHeight < tallHeight - SHELF_LIMITS.lLowHeightMarginCm &&
+        Number.isFinite(depth) &&
+        depth >= SHELF_LIMITS.depthMinCm &&
+        depth <= SHELF_LIMITS.depthMaxCm
       )
     ) {
       return null;
     }
     return {
       id: rec.id.trim(),
-      name: rec.name.trim(),
+      name,
       subtitle:
-        typeof rec.subtitle === 'string'
+        typeof rec.subtitle === 'string' && rec.subtitle.trim()
           ? rec.subtitle.trim()
           : tallSide === 'left'
           ? 'Tall Left'
           : 'Tall Right (Mirrored)',
       type: 'l-shape',
       tallSide,
-      totalWidth,
-      tallWidth,
-      tallHeight,
-      lowHeight,
-      depth,
+      totalWidth: roundDim(totalWidth),
+      tallWidth: roundDim(tallWidth),
+      tallHeight: roundDim(tallHeight),
+      lowHeight: roundDim(lowHeight),
+      depth: roundDim(depth),
     };
   }
 
@@ -185,7 +216,7 @@ function shelfToParams(shelf: Shelf, sortOrder: number) {
 }
 
 /**
- * Single reusable shelf upsert helper used across seeding, imports, and shelf dimension edits.
+ * Single reusable shelf upsert helper used across seeding, imports, and shelf edits.
  */
 export function upsertShelvesInTx(db: Database.Database, shelves: Shelf[]): void {
   const stmt = db.prepare(`
@@ -226,14 +257,21 @@ export function getAllShelves(db: Database.Database): Shelf[] {
 export function replaceShelves(
   db: Database.Database,
   rawShelves: unknown[],
-  baseRevision: number,
   rawPlacements?: unknown[]
-): { shelves: Shelf[]; placements: Placement[]; revision: number; layoutRevision: number } {
+): {
+  shelves: Shelf[];
+  placements: Placement[];
+  evictedBookIds: string[];
+  library: FullLibraryResponse;
+} {
   const shelves: Shelf[] = [];
   const seenIds = new Set<string>();
   for (const s of rawShelves) {
     const clean = sanitizeShelfInput(s);
-    if (clean && !seenIds.has(clean.id)) {
+    if (!clean) {
+      throw new Error('One or more shelves have invalid dimensions or names');
+    }
+    if (!seenIds.has(clean.id)) {
       shelves.push(clean);
       seenIds.add(clean.id);
     }
@@ -242,9 +280,21 @@ export function replaceShelves(
     throw new Error('At least one valid shelf is required');
   }
 
-  let layoutRevision = 0;
+  let evictedBookIds: string[] = [];
   const tx = db.transaction(() => {
-    assertLayoutRevision(db, baseRevision);
+    const removedShelfIds = getAllShelves(db)
+      .map((s) => s.id)
+      .filter((id) => !seenIds.has(id));
+
+    const removedBookIds: string[] = [];
+    if (removedShelfIds.length > 0 && !Array.isArray(rawPlacements)) {
+      const rmPlaceholders = removedShelfIds.map(() => '?').join(', ');
+      const rows = db
+        .prepare(`SELECT book_id FROM placements WHERE shelf_id IN (${rmPlaceholders})`)
+        .all(...removedShelfIds) as { book_id: string }[];
+      removedBookIds.push(...rows.map((r) => r.book_id));
+    }
+
     upsertShelvesInTx(db, shelves);
     const placeholders = shelves.map(() => '?').join(', ');
     db.prepare(`DELETE FROM shelves WHERE id NOT IN (${placeholders})`).run(
@@ -254,17 +304,18 @@ export function replaceShelves(
     if (Array.isArray(rawPlacements)) {
       replacePlacementsInTx(db, rawPlacements);
     } else {
-      validateShelvesInTx(db);
+      const settled = settleAndPersistShelvesInTx(db);
+      evictedBookIds = [...removedBookIds, ...settled.evictedBookIds];
     }
-    layoutRevision = bumpLayoutRevision(db);
   });
 
   tx();
 
+  const library = getFullLibrary(db, { includePrivateFields: true });
   return {
-    shelves: getAllShelves(db),
-    placements: getAllPlacements(db),
-    revision: layoutRevision,
-    layoutRevision,
+    shelves: library.shelves,
+    placements: library.placements,
+    evictedBookIds,
+    library,
   };
 }

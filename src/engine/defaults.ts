@@ -70,10 +70,15 @@ export function normalizeHex(input: string): string | null {
   return null;
 }
 
+const contrastTextColorCache = new Map<string, '#121316' | '#F7F8FA'>();
+
 /**
  * Computes black or white spine text based on WCAG relative luminance for high contrast.
  */
 export function getContrastTextColor(hex: string): '#121316' | '#F7F8FA' {
+  const cached = contrastTextColorCache.get(hex);
+  if (cached !== undefined) return cached;
+
   const normalized = normalizeHex(hex) ?? '#3A4E8C';
   const r8 = parseInt(normalized.slice(1, 3), 16) / 255;
   const g8 = parseInt(normalized.slice(3, 5), 16) / 255;
@@ -85,7 +90,9 @@ export function getContrastTextColor(hex: string): '#121316' | '#F7F8FA' {
   const luminance =
     0.2126 * toLinear(r8) + 0.7152 * toLinear(g8) + 0.0722 * toLinear(b8);
 
-  return luminance > 0.36 ? '#121316' : '#F7F8FA';
+  const result: '#121316' | '#F7F8FA' = luminance > 0.36 ? '#121316' : '#F7F8FA';
+  contrastTextColorCache.set(hex, result);
+  return result;
 }
 
 export function generateId(prefix: string): string {

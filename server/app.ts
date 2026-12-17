@@ -10,15 +10,13 @@ import express, {
 import type Database from 'better-sqlite3';
 import { BOOK_LIMITS } from '../src/shared/validation.js';
 import {
-  SESSION_COOKIE_NAME,
   clearSessionCookie,
   createLoginRateLimiter,
-  createRequireAdmin,
-  createRequireUserWriteAuth,
   createSessionToken,
   isRequestAuthenticated,
+  requireAdmin,
   requireSameOriginCsrf,
-  revokeSessionToken,
+  requireUserWriteAuth,
   setSessionCookie,
   verifyAdminPassword,
 } from './auth.js';
@@ -29,25 +27,20 @@ import {
   parseTrustProxy,
 } from './config.js';
 import {
-  RevisionConflictError,
   createBook,
   createNote,
+  deleteBook,
   deleteNote,
   exportFullBackup,
-  getDeletedBooks,
   getFullLibrary,
   importFullBackup,
-  purgeBook,
   replaceShelfPlacements,
   replaceShelves,
-  restoreBook,
   setBookPlacement,
-  softDeleteBook,
   updateBookCatalog,
   updateBookLoan,
   updateBookReading,
   updateNote,
-  type ShelfPlacementsUpdate,
 } from './db/index.js';
 
 export const CONTENT_SECURITY_POLICY = [
@@ -134,35 +127,7 @@ function validateBookDimensions(body: Record<string, unknown>):
   };
 }
 
-function extractBaseRevision(req: Request): number | null {
-  const headerVal = req.get('x-base-revision');
-  const bodyVal = req.body && typeof req.body === 'object' ? req.body.baseRevision : undefined;
-  const queryVal = typeof req.query.baseRevision === 'string' ? req.query.baseRevision : undefined;
-
-  const raw = bodyVal ?? headerVal ?? queryVal;
-  if (raw === undefined || raw === null || raw === '') return null;
-  const parsed = Number(raw);
-  return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
-}
-
-function extractAffectedShelves(body: unknown): ShelfPlacementsUpdate[] | undefined {
-  if (!body || typeof body !== 'object') return undefined;
-  const rec = body as Record<string, unknown>;
-  if (!Array.isArray(rec.affectedShelves)) return undefined;
-  return rec.affectedShelves as ShelfPlacementsUpdate[];
-}
-
-function handleAdminMutationError(res: Response, err: unknown): void {
-  if (err instanceof RevisionConflictError) {
-    res.status(409).json({
-      error: err.message,
-      code: err.code,
-      currentRevision: err.currentRevision,
-      currentLayoutRevision: err.currentRevision,
-      expectedRevision: err.expectedRevision,
-    });
-    return;
-  }
+function handleMutationError(res: Response, err: unknown): void {
   res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
 }
 
@@ -187,9 +152,6 @@ export function createApp(db: Database.Database, options?: CreateAppOptions): Ex
     windowMs: options?.loginRateLimitWindowMs,
     maxEntries: options?.loginRateLimitMaxEntries,
   });
-
-  const requireAdmin = createRequireAdmin(db);
-  const requireUserWriteAuth = createRequireUserWriteAuth(db);
 
   // Tight 100kb global JSON body limit; 5mb applied exclusively to POST /api/admin/import
   const standardJsonParser = express.json({ limit: '100kb' });
@@ -232,7 +194,7 @@ export function createApp(db: Database.Database, options?: CreateAppOptions): Ex
   app.get('/api/auth/me', (req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
     res.json({
-      authenticated: isRequestAuthenticated(req, db),
+      authenticated: isRequestAuthenticated(req),
       protectUserWrites: isProtectUserWritesEnabled(),
       publicPrivateFields: isPublicPrivateFieldsEnabled(),
       adminPasswordConfigured: getAdminPassword().length > 0,
@@ -269,8 +231,6 @@ export function createApp(db: Database.Database, options?: CreateAppOptions): Ex
   });
 
   app.post('/api/auth/logout', requireSameOriginCsrf, (req: Request, res: Response) => {
-    const token = req.cookies?.[SESSION_COOKIE_NAME];
-    revokeSessionToken(token, db);
     clearSessionCookie(req, res);
     res.json({ ok: true, authenticated: false });
   });
@@ -279,7 +239,7 @@ export function createApp(db: Database.Database, options?: CreateAppOptions): Ex
   app.get('/api/library', (req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
     const includePrivateFields =
-      isRequestAuthenticated(req, db) || isPublicPrivateFieldsEnabled();
+      isRequestAuthenticated(req) || isPublicPrivateFieldsEnabled();
     res.json(getFullLibrary(db, { includePrivateFields }));
   });
 
@@ -296,14 +256,9 @@ export function createApp(db: Database.Database, options?: CreateAppOptions): Ex
         res.status(404).json({ error: 'Book not found' });
         return;
       }
-      res.json({
-        ...updated.book,
-        revision: updated.revision,
-        layoutRevision: updated.layoutRevision,
-        metadataRevision: updated.metadataRevision,
-      });
+      res.json(updated);
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+      handleMutationError(res, err);
     }
   });
 
@@ -318,14 +273,9 @@ export function createApp(db: Database.Database, options?: CreateAppOptions): Ex
         res.status(404).json({ error: 'Book not found' });
         return;
       }
-      res.json({
-        ...updated.book,
-        revision: updated.revision,
-        layoutRevision: updated.layoutRevision,
-        metadataRevision: updated.metadataRevision,
-      });
+      res.json(updated);
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+      handleMutationError(res, err);
     }
   });
 
@@ -341,14 +291,9 @@ export function createApp(db: Database.Database, options?: CreateAppOptions): Ex
         res.status(404).json({ error: 'Book not found' });
         return;
       }
-      res.status(201).json({
-        ...created.note,
-        revision: created.revision,
-        layoutRevision: created.layoutRevision,
-        metadataRevision: created.metadataRevision,
-      });
+      res.status(201).json(created);
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+      handleMutationError(res, err);
     }
   });
 
@@ -364,14 +309,9 @@ export function createApp(db: Database.Database, options?: CreateAppOptions): Ex
         res.status(404).json({ error: 'Note not found' });
         return;
       }
-      res.json({
-        ...updated.note,
-        revision: updated.revision,
-        layoutRevision: updated.layoutRevision,
-        metadataRevision: updated.metadataRevision,
-      });
+      res.json(updated);
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+      handleMutationError(res, err);
     }
   });
 
@@ -384,139 +324,70 @@ export function createApp(db: Database.Database, options?: CreateAppOptions): Ex
     res.json(deleted);
   });
 
-  // ===== Strict Granular Admin API (/api/admin/*) =====
+  // ===== Owner Catalog & Layout API (/api/admin/*) =====
   const adminRouter = express.Router();
   adminRouter.use(requireAdmin);
 
-  adminRouter.get('/trash', (_req: Request, res: Response) => {
-    res.setHeader('Cache-Control', 'no-store');
-    res.json({ books: getDeletedBooks(db) });
-  });
-
   adminRouter.post('/books', (req: Request, res: Response) => {
-    const baseRevision = extractBaseRevision(req);
-    if (baseRevision === null) {
-      res.status(400).json({ error: 'baseRevision is required' });
-      return;
-    }
     const check = validateBookDimensions(req.body ?? {});
     if (!check.ok) {
       res.status(400).json({ error: check.error });
       return;
     }
     try {
-      const created = createBook(db, check.data, baseRevision);
+      const created = createBook(db, check.data);
       res.status(201).json(created);
     } catch (err) {
-      handleAdminMutationError(res, err);
+      handleMutationError(res, err);
     }
   });
 
   adminRouter.put('/books/:id', (req: Request, res: Response) => {
-    const baseRevision = extractBaseRevision(req);
-    if (baseRevision === null) {
-      res.status(400).json({ error: 'baseRevision is required' });
-      return;
-    }
     const check = validateBookDimensions(req.body ?? {});
     if (!check.ok) {
       res.status(400).json({ error: check.error });
       return;
     }
     try {
-      const updated = updateBookCatalog(
-        db,
-        req.params.id,
-        check.data,
-        baseRevision,
-        extractAffectedShelves(req.body)
-      );
+      const updated = updateBookCatalog(db, req.params.id, check.data);
       if (!updated) {
         res.status(404).json({ error: 'Book not found' });
         return;
       }
       res.json(updated);
     } catch (err) {
-      handleAdminMutationError(res, err);
+      handleMutationError(res, err);
     }
   });
 
   adminRouter.delete('/books/:id', (req: Request, res: Response) => {
-    const baseRevision = extractBaseRevision(req);
-    if (baseRevision === null) {
-      res.status(400).json({ error: 'baseRevision is required' });
-      return;
-    }
-    const permanent = req.query.permanent === 'true';
     try {
-      const result = permanent
-        ? purgeBook(db, req.params.id, baseRevision)
-        : softDeleteBook(
-            db,
-            req.params.id,
-            baseRevision,
-            extractAffectedShelves(req.body)
-          );
+      const result = deleteBook(db, req.params.id);
       if (!result) {
         res.status(404).json({ error: 'Book not found' });
         return;
       }
       res.json(result);
     } catch (err) {
-      handleAdminMutationError(res, err);
-    }
-  });
-
-  adminRouter.post('/books/:id/restore', (req: Request, res: Response) => {
-    const baseRevision = extractBaseRevision(req);
-    if (baseRevision === null) {
-      res.status(400).json({ error: 'baseRevision is required' });
-      return;
-    }
-    try {
-      const body = req.body ?? {};
-      const restored = restoreBook(db, req.params.id, baseRevision, {
-        placement: body.placement,
-        affectedShelves: extractAffectedShelves(body),
-      });
-      if (!restored) {
-        res.status(404).json({ error: 'Book not found' });
-        return;
-      }
-      res.json(restored);
-    } catch (err) {
-      handleAdminMutationError(res, err);
+      handleMutationError(res, err);
     }
   });
 
   adminRouter.put('/books/:id/placement', (req: Request, res: Response) => {
-    const baseRevision = extractBaseRevision(req);
-    if (baseRevision === null) {
-      res.status(400).json({ error: 'baseRevision is required' });
-      return;
-    }
     try {
       const body = req.body ?? {};
-      const updated = setBookPlacement(db, req.params.id, baseRevision, {
-        placement: body.placement ?? null,
-        affectedShelves: extractAffectedShelves(body),
-      });
+      const updated = setBookPlacement(db, req.params.id, body.placement ?? null);
       if (!updated) {
         res.status(404).json({ error: 'Book not found' });
         return;
       }
       res.json({ ok: true, ...updated });
     } catch (err) {
-      handleAdminMutationError(res, err);
+      handleMutationError(res, err);
     }
   });
 
   adminRouter.put('/shelves', (req: Request, res: Response) => {
-    const baseRevision = extractBaseRevision(req);
-    if (baseRevision === null) {
-      res.status(400).json({ error: 'baseRevision is required' });
-      return;
-    }
     const rawShelves = req.body?.shelves;
     const rawPlacements = Array.isArray(req.body?.placements) ? req.body.placements : undefined;
     if (!Array.isArray(rawShelves)) {
@@ -524,33 +395,28 @@ export function createApp(db: Database.Database, options?: CreateAppOptions): Ex
       return;
     }
     try {
-      const result = replaceShelves(db, rawShelves, baseRevision, rawPlacements);
+      const result = replaceShelves(db, rawShelves, rawPlacements);
       res.json({ ok: true, ...result });
     } catch (err) {
-      handleAdminMutationError(res, err);
+      handleMutationError(res, err);
     }
   });
 
   adminRouter.put('/shelves/:id/placements', (req: Request, res: Response) => {
-    const baseRevision = extractBaseRevision(req);
-    if (baseRevision === null) {
-      res.status(400).json({ error: 'baseRevision is required' });
-      return;
-    }
     const rawPlacements = req.body?.placements;
     if (!Array.isArray(rawPlacements)) {
       res.status(400).json({ error: 'Expected placements array' });
       return;
     }
     try {
-      const updated = replaceShelfPlacements(db, req.params.id, rawPlacements, baseRevision);
+      const updated = replaceShelfPlacements(db, req.params.id, rawPlacements);
       if (!updated) {
         res.status(404).json({ error: 'Shelf not found' });
         return;
       }
       res.json({ ok: true, ...updated });
     } catch (err) {
-      handleAdminMutationError(res, err);
+      handleMutationError(res, err);
     }
   });
 
@@ -567,17 +433,12 @@ export function createApp(db: Database.Database, options?: CreateAppOptions): Ex
   });
 
   adminRouter.post('/import', (req: Request, res: Response) => {
-    const baseRevision = extractBaseRevision(req);
-    if (baseRevision === null) {
-      res.status(400).json({ error: 'baseRevision is required' });
-      return;
-    }
     const backupPayload =
       req.body && typeof req.body === 'object' && 'backup' in req.body
         ? req.body.backup
         : req.body;
     try {
-      const result = importFullBackup(db, backupPayload, { baseRevision });
+      const result = importFullBackup(db, backupPayload);
       res.json({
         ok: true,
         shelvesCount: result.shelvesCount,
@@ -587,7 +448,7 @@ export function createApp(db: Database.Database, options?: CreateAppOptions): Ex
         library: result.library,
       });
     } catch (err) {
-      handleAdminMutationError(res, err);
+      handleMutationError(res, err);
     }
   });
 
@@ -618,6 +479,11 @@ export function createApp(db: Database.Database, options?: CreateAppOptions): Ex
     }
   );
 
+  // Backwards-compatible redirect from /admin to unified workspace at /
+  app.get(['/admin', '/admin/*'], (_req: Request, res: Response) => {
+    res.redirect(302, '/');
+  });
+
   // ===== Static Frontend Serving (Production Build) =====
   const distDir = options?.distDir ?? path.resolve(process.cwd(), 'dist');
   const indexHtmlPath = path.join(distDir, 'index.html');
@@ -636,7 +502,7 @@ export function createApp(db: Database.Database, options?: CreateAppOptions): Ex
       })
     );
 
-    // SPA fallback for / and /admin
+    // SPA fallback for /
     app.get('*', (_req: Request, res: Response) => {
       if (fs.existsSync(indexHtmlPath)) {
         res.setHeader('Cache-Control', 'no-cache');

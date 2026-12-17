@@ -68,26 +68,13 @@ export interface BookNote {
   updated_at: string;
 }
 
-export interface DeletedBookSummary extends Book {
-  deleted_at: string;
-  notes_count: number;
-}
-
 export interface LibraryState {
   version: number;
-  revision?: number;
-  layoutRevision?: number;
-  metadataRevision?: number;
   privateFieldsHidden?: boolean;
   shelves: Shelf[];
   books: Book[];
   placements: Placement[];
   notes?: BookNote[];
-}
-
-export interface ShelfPlacementsUpdate {
-  shelfId: string;
-  placements: Placement[];
 }
 
 export interface RectCm {

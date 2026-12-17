@@ -11,14 +11,7 @@ import {
   normalizeReadingStatus,
   nowIso,
 } from './helpers.js';
-import { getAllActiveNotes } from './notesRepo.js';
-import {
-  assertLayoutRevision,
-  bumpLayoutRevision,
-  bumpMetadataRevision,
-  getLayoutRevision,
-  getMetadataRevision,
-} from './revision.js';
+import { getAllNotes } from './notesRepo.js';
 import { getAllShelves, sanitizeShelfInput, upsertShelvesInTx } from './shelvesRepo.js';
 
 export function getFullLibrary(
@@ -29,7 +22,7 @@ export function getFullLibrary(
   const shelves = getAllShelves(db);
   const rawBooks = getAllBooks(db);
   const placements = getAllPlacements(db);
-  const notes = includePrivate ? getAllActiveNotes(db) : [];
+  const notes = includePrivate ? getAllNotes(db) : [];
   const books = includePrivate
     ? rawBooks
     : rawBooks.map((b) => ({
@@ -38,14 +31,8 @@ export function getFullLibrary(
         loaned_at: null,
       }));
 
-  const layoutRevision = getLayoutRevision(db);
-  const metadataRevision = getMetadataRevision(db);
-
   return {
     version: 2,
-    revision: layoutRevision,
-    layoutRevision,
-    metadataRevision,
     privateFieldsHidden: !includePrivate,
     shelves,
     books,
@@ -58,9 +45,6 @@ export function exportFullBackup(db: Database.Database) {
   const lib = getFullLibrary(db, { includePrivateFields: true });
   return {
     version: lib.version,
-    revision: lib.revision,
-    layoutRevision: lib.layoutRevision,
-    metadataRevision: lib.metadataRevision,
     exportedAt: nowIso(),
     shelves: lib.shelves,
     books: lib.books,
@@ -71,12 +55,10 @@ export function exportFullBackup(db: Database.Database) {
 
 /**
  * Imports a full JSON backup (v1 legacy or v2 full backup including notes & reader status).
- * When `baseRevision` is provided (admin API restore), enforces optimistic concurrency.
  */
 export function importFullBackup(
   db: Database.Database,
-  raw: unknown,
-  options?: { baseRevision?: number }
+  raw: unknown
 ): {
   shelvesCount: number;
   booksCount: number;
@@ -114,8 +96,8 @@ export function importFullBackup(
     INSERT INTO books (
       id, title, color, height, width, depth,
       reading_status, started_at, finished_at, loaned_to, loaned_at,
-      deleted_at, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
+      created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
   const insertPlacement = db.prepare(`
     INSERT INTO placements (book_id, shelf_id, x, y, rotated)
@@ -131,10 +113,6 @@ export function importFullBackup(
   let notesCount = 0;
 
   const tx = db.transaction(() => {
-    if (options?.baseRevision !== undefined) {
-      assertLayoutRevision(db, options.baseRevision);
-    }
-
     db.prepare('DELETE FROM notes').run();
     db.prepare('DELETE FROM placements').run();
     db.prepare('DELETE FROM books').run();
@@ -221,11 +199,6 @@ export function importFullBackup(
       );
       seenNoteIds.add(id);
       notesCount++;
-    }
-
-    if (options?.baseRevision !== undefined) {
-      bumpLayoutRevision(db);
-      bumpMetadataRevision(db);
     }
   });
 

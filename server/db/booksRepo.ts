@@ -1,10 +1,16 @@
 import type Database from 'better-sqlite3';
 import {
   EPS,
+  getPlacedBookRects,
+  getVisualDimensions,
+  isPlacementSupported,
   roundCm,
+  settleShelfPlacements,
+  validateRectInShelf,
   validateShelfPlacements,
 } from '../../src/engine/physics.js';
-import type { Book, BookNote, DeletedBookSummary, Placement } from '../types.js';
+import type { Book, FullLibraryResponse, Orientation, Placement } from '../types.js';
+import { getFullLibrary } from './backupRepo.js';
 import {
   generateServerId,
   normalizeHex,
@@ -13,13 +19,6 @@ import {
   nowIso,
   parseStrictOptionalDate,
 } from './helpers.js';
-import { getNotesForBook } from './notesRepo.js';
-import {
-  assertLayoutRevision,
-  bumpLayoutRevision,
-  bumpMetadataRevision,
-  getLayoutRevision,
-} from './revision.js';
 import { getAllShelves } from './shelvesRepo.js';
 
 interface BookRow {
@@ -34,14 +33,8 @@ interface BookRow {
   finished_at: string | null;
   loaned_to: string | null;
   loaned_at: string | null;
-  deleted_at: string | null;
   created_at: string;
   updated_at: string;
-}
-
-interface DeletedBookRow extends BookRow {
-  deleted_at: string;
-  notes_count: number;
 }
 
 interface PlacementRow {
@@ -50,11 +43,6 @@ interface PlacementRow {
   x: number;
   y: number;
   rotated: number;
-}
-
-export interface ShelfPlacementsUpdate {
-  shelfId: string;
-  placements: unknown[];
 }
 
 function rowToBook(row: BookRow): Book {
@@ -88,11 +76,20 @@ function rowToPlacement(row: PlacementRow): Placement {
 }
 
 function parsePlacementItem(
-  raw: unknown
-): { bookId: string; shelfId: string; x: number; y: number; rotated: 0 | 1 } | null {
+  raw: unknown,
+  fallbackBookId?: string
+): {
+  bookId: string;
+  shelfId: string;
+  x: number;
+  y: number;
+  orientation: Orientation;
+  rotated: 0 | 1;
+} | null {
   if (!raw || typeof raw !== 'object') return null;
   const rec = raw as Record<string, unknown>;
-  const bookId = String(rec.bookId ?? rec.book_id ?? '').trim();
+  const rawBookId = rec.bookId ?? rec.book_id ?? fallbackBookId;
+  const bookId = String(rawBookId ?? '').trim();
   const shelfId = String(rec.shelfId ?? rec.shelf_id ?? '').trim();
   const x = Number(rec.x);
   const y = Number(rec.y);
@@ -113,44 +110,18 @@ function parsePlacementItem(
     shelfId,
     x: roundCm(Math.max(0, x)),
     y: roundCm(Math.max(0, y)),
+    orientation: rotated ? 'horizontal' : 'vertical',
     rotated,
   };
 }
 
 export function getAllBooks(db: Database.Database): Book[] {
-  const rows = db
-    .prepare('SELECT * FROM books WHERE deleted_at IS NULL ORDER BY rowid ASC')
-    .all() as BookRow[];
+  const rows = db.prepare('SELECT * FROM books ORDER BY rowid ASC').all() as BookRow[];
   return rows.map(rowToBook);
 }
 
-export function getDeletedBooks(db: Database.Database): DeletedBookSummary[] {
-  const rows = db
-    .prepare(
-      `SELECT b.*, COUNT(n.id) AS notes_count
-       FROM books b
-       LEFT JOIN notes n ON n.book_id = b.id
-       WHERE b.deleted_at IS NOT NULL
-       GROUP BY b.id
-       ORDER BY b.deleted_at DESC, b.rowid DESC`
-    )
-    .all() as DeletedBookRow[];
-  return rows.map((row) => ({
-    ...rowToBook(row),
-    deleted_at: row.deleted_at,
-    notes_count: Number(row.notes_count ?? 0),
-  }));
-}
-
-export function getBookById(
-  db: Database.Database,
-  bookId: string,
-  options?: { includeDeleted?: boolean }
-): Book | null {
-  const sql = options?.includeDeleted
-    ? 'SELECT * FROM books WHERE id = ?'
-    : 'SELECT * FROM books WHERE id = ? AND deleted_at IS NULL';
-  const row = db.prepare(sql).get(bookId) as BookRow | undefined;
+export function getBookById(db: Database.Database, bookId: string): Book | null {
+  const row = db.prepare('SELECT * FROM books WHERE id = ?').get(bookId) as BookRow | undefined;
   return row ? rowToBook(row) : null;
 }
 
@@ -160,7 +131,6 @@ export function getAllPlacements(db: Database.Database): Placement[] {
       `SELECT p.book_id, p.shelf_id, p.x, p.y, p.rotated
        FROM placements p
        INNER JOIN books b ON b.id = p.book_id
-       WHERE b.deleted_at IS NULL
        ORDER BY p.shelf_id ASC, p.y ASC, p.x ASC`
     )
     .all() as PlacementRow[];
@@ -196,11 +166,55 @@ export function validateShelvesInTx(
   }
 }
 
+/**
+ * Runs gravity settling through `src/engine/physics` for the specified shelves (or all shelves)
+ * inside the current transaction, persists the settled placements, and validates invariants.
+ */
+export function settleAndPersistShelvesInTx(
+  db: Database.Database,
+  shelfIds?: Iterable<string>
+): { evictedBookIds: string[] } {
+  const allShelves = getAllShelves(db);
+  const targetSet = shelfIds ? new Set(shelfIds) : null;
+  const targetShelves = targetSet
+    ? allShelves.filter((s) => targetSet.has(s.id))
+    : allShelves;
+  if (targetShelves.length === 0) return { evictedBookIds: [] };
+
+  const books = getAllBooks(db);
+  const bookMap = new Map(books.map((b) => [b.id, b]));
+  let workingPlacements = getAllPlacements(db);
+  const evictedBookIds: string[] = [];
+
+  const deleteShelfStmt = db.prepare('DELETE FROM placements WHERE shelf_id = ?');
+  const insertStmt = db.prepare(`
+    INSERT INTO placements (book_id, shelf_id, x, y, rotated)
+    VALUES (?, ?, ?, ?, ?)
+  `);
+
+  for (const shelf of targetShelves) {
+    const settled = settleShelfPlacements(shelf, workingPlacements, bookMap);
+    workingPlacements = settled.placements;
+    evictedBookIds.push(...settled.evictedBookIds);
+
+    deleteShelfStmt.run(shelf.id);
+    for (const p of workingPlacements) {
+      if (p.shelfId !== shelf.id) continue;
+      insertStmt.run(p.bookId, p.shelfId, p.x, p.y, p.orientation === 'horizontal' ? 1 : 0);
+    }
+  }
+
+  validateShelvesInTx(
+    db,
+    targetShelves.map((s) => s.id)
+  );
+
+  return { evictedBookIds };
+}
+
 export function replacePlacementsInTx(db: Database.Database, rawPlacements: unknown[]): void {
   const activeBookIds = new Set(
-    (
-      db.prepare('SELECT id FROM books WHERE deleted_at IS NULL').all() as { id: string }[]
-    ).map((r) => r.id)
+    (db.prepare('SELECT id FROM books').all() as { id: string }[]).map((r) => r.id)
   );
   const validShelfIds = new Set(
     (db.prepare('SELECT id FROM shelves').all() as { id: string }[]).map((r) => r.id)
@@ -244,12 +258,9 @@ function replaceSingleShelfPlacementsInTx(
   }
 
   const activeBookIds = new Set(
-    (
-      db.prepare('SELECT id FROM books WHERE deleted_at IS NULL').all() as { id: string }[]
-    ).map((r) => r.id)
+    (db.prepare('SELECT id FROM books').all() as { id: string }[]).map((r) => r.id)
   );
 
-  // Clear existing placements on this shelf only
   db.prepare('DELETE FROM placements WHERE shelf_id = ?').run(shelfId);
 
   const upsert = db.prepare(`
@@ -274,7 +285,7 @@ function replaceSingleShelfPlacementsInTx(
       );
     }
     if (!activeBookIds.has(parsed.bookId)) {
-      throw new Error(`Placement references unknown or deleted book "${parsed.bookId}"`);
+      throw new Error(`Placement references unknown book "${parsed.bookId}"`);
     }
     if (seen.has(parsed.bookId)) {
       throw new Error(`Duplicate placement for book "${parsed.bookId}"`);
@@ -286,7 +297,7 @@ function replaceSingleShelfPlacementsInTx(
   validateShelvesInTx(db, [shelfId]);
 }
 
-// ===== Reader Write Operations (Metadata Revision Track Only) =====
+// ===== Reader Write Operations =====
 
 export function updateBookReading(
   db: Database.Database,
@@ -296,18 +307,8 @@ export function updateBookReading(
     started_at?: unknown;
     finished_at?: unknown;
   }
-): {
-  book: Book;
-  revision: number;
-  layoutRevision: number;
-  metadataRevision: number;
-} | null {
-  let result: {
-    book: Book;
-    revision: number;
-    layoutRevision: number;
-    metadataRevision: number;
-  } | null = null;
+): Book | null {
+  let result: Book | null = null;
   const tx = db.transaction(() => {
     const existing = getBookById(db, bookId);
     if (!existing) return;
@@ -328,17 +329,10 @@ export function updateBookReading(
     db.prepare(`
       UPDATE books
       SET reading_status = ?, started_at = ?, finished_at = ?, updated_at = ?
-      WHERE id = ? AND deleted_at IS NULL
+      WHERE id = ?
     `).run(readingStatus, startedAt, finishedAt, nowIso(), bookId);
 
-    const metadataRevision = bumpMetadataRevision(db);
-    const layoutRevision = getLayoutRevision(db);
-    result = {
-      book: getBookById(db, bookId)!,
-      revision: layoutRevision,
-      layoutRevision,
-      metadataRevision,
-    };
+    result = getBookById(db, bookId);
   });
 
   tx();
@@ -352,48 +346,29 @@ export function updateBookLoan(
     loaned_to?: unknown;
     loaned_at?: unknown;
   }
-): {
-  book: Book;
-  revision: number;
-  layoutRevision: number;
-  metadataRevision: number;
-} | null {
-  let result: {
-    book: Book;
-    revision: number;
-    layoutRevision: number;
-    metadataRevision: number;
-  } | null = null;
+): Book | null {
+  let result: Book | null = null;
   const tx = db.transaction(() => {
     const existing = getBookById(db, bookId);
     if (!existing) return;
 
     const loanedTo = normalizeOptionalText(input.loaned_to, 100);
-    const loanedAt = loanedTo
-      ? parseStrictOptionalDate(input.loaned_at, 'loaned_at')
-      : null;
+    const loanedAt = loanedTo ? parseStrictOptionalDate(input.loaned_at, 'loaned_at') : null;
 
     db.prepare(`
       UPDATE books
       SET loaned_to = ?, loaned_at = ?, updated_at = ?
-      WHERE id = ? AND deleted_at IS NULL
+      WHERE id = ?
     `).run(loanedTo, loanedAt, nowIso(), bookId);
 
-    const metadataRevision = bumpMetadataRevision(db);
-    const layoutRevision = getLayoutRevision(db);
-    result = {
-      book: getBookById(db, bookId)!,
-      revision: layoutRevision,
-      layoutRevision,
-      metadataRevision,
-    };
+    result = getBookById(db, bookId);
   });
 
   tx();
   return result;
 }
 
-// ===== Admin Granular Write Operations (Layout Revision Track + Physics Validation) =====
+// ===== Owner Catalog & Layout Operations (Server-Authoritative Physics) =====
 
 export function createBook(
   db: Database.Database,
@@ -404,9 +379,8 @@ export function createBook(
     height: number;
     width: number;
     depth: number;
-  },
-  baseRevision: number
-): { book: Book; revision: number; layoutRevision: number } {
+  }
+): { book: Book; library: FullLibraryResponse } {
   const id =
     typeof input.id === 'string' && input.id.trim()
       ? input.id.trim()
@@ -415,21 +389,19 @@ export function createBook(
   const color = normalizeHex(input.color);
   const ts = nowIso();
 
-  let layoutRevision = 0;
   const tx = db.transaction(() => {
-    assertLayoutRevision(db, baseRevision);
     db.prepare(`
       INSERT INTO books (
         id, title, color, height, width, depth,
         reading_status, started_at, finished_at, loaned_to, loaned_at,
-        deleted_at, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, 'unread', NULL, NULL, NULL, NULL, NULL, ?, ?)
+        created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, 'unread', NULL, NULL, NULL, NULL, ?, ?)
     `).run(id, title, color, input.height, input.width, input.depth, ts, ts);
-    layoutRevision = bumpLayoutRevision(db);
   });
 
   tx();
-  return { book: getBookById(db, id)!, revision: layoutRevision, layoutRevision };
+  const library = getFullLibrary(db, { includePrivateFields: true });
+  return { book: getBookById(db, id)!, library };
 }
 
 export function updateBookCatalog(
@@ -441,15 +413,17 @@ export function updateBookCatalog(
     height: number;
     width: number;
     depth: number;
-  },
-  baseRevision: number,
-  affectedShelves?: ShelfPlacementsUpdate[]
-): { book: Book; placements: Placement[]; revision: number; layoutRevision: number } | null {
-  let layoutRevision = 0;
+  }
+): {
+  book: Book;
+  placements: Placement[];
+  evictedBookIds: string[];
+  library: FullLibraryResponse;
+} | null {
   let found = false;
+  let evictedBookIds: string[] = [];
 
   const tx = db.transaction(() => {
-    assertLayoutRevision(db, baseRevision);
     const existing = getBookById(db, bookId);
     if (!existing) return;
     found = true;
@@ -461,7 +435,7 @@ export function updateBookCatalog(
     db.prepare(`
       UPDATE books
       SET title = ?, color = ?, height = ?, width = ?, depth = ?, updated_at = ?
-      WHERE id = ? AND deleted_at IS NULL
+      WHERE id = ?
     `).run(
       input.title.trim(),
       normalizeHex(input.color),
@@ -472,285 +446,191 @@ export function updateBookCatalog(
       bookId
     );
 
-    const validatedShelfIds = new Set<string>();
-    if (Array.isArray(affectedShelves)) {
-      for (const s of affectedShelves) {
-        if (s && typeof s.shelfId === 'string' && Array.isArray(s.placements)) {
-          replaceSingleShelfPlacementsInTx(db, s.shelfId, s.placements);
-          validatedShelfIds.add(s.shelfId);
-        }
-      }
+    if (existingPlacement) {
+      const settled = settleAndPersistShelvesInTx(db, [existingPlacement.shelf_id]);
+      evictedBookIds = settled.evictedBookIds;
     }
-
-    if (existingPlacement && !validatedShelfIds.has(existingPlacement.shelf_id)) {
-      validateShelvesInTx(db, [existingPlacement.shelf_id]);
-    }
-
-    layoutRevision = bumpLayoutRevision(db);
   });
 
   tx();
   if (!found) return null;
 
+  const library = getFullLibrary(db, { includePrivateFields: true });
   return {
     book: getBookById(db, bookId)!,
-    placements: getAllPlacements(db),
-    revision: layoutRevision,
-    layoutRevision,
+    placements: library.placements,
+    evictedBookIds,
+    library,
   };
 }
 
 /**
- * Soft-deletes a book (sets deleted_at and removes placement) while keeping all associated notes intact.
+ * Hard-deletes a book inside a transaction (cascading placements & notes) and settles
+ * the book's former shelf through the physics engine so stacked books drop cleanly.
  */
-export function softDeleteBook(
+export function deleteBook(
   db: Database.Database,
-  bookId: string,
-  baseRevision: number,
-  affectedShelves?: ShelfPlacementsUpdate[]
-): { ok: true; id: string; placements: Placement[]; revision: number; layoutRevision: number } | null {
-  let found = false;
-  let layoutRevision = 0;
-
-  const tx = db.transaction(() => {
-    assertLayoutRevision(db, baseRevision);
-    const existing = getBookById(db, bookId);
-    if (!existing) return;
-    found = true;
-
-    const ts = nowIso();
-    db.prepare('UPDATE books SET deleted_at = ?, updated_at = ? WHERE id = ?').run(
-      ts,
-      ts,
-      bookId
-    );
-    db.prepare('DELETE FROM placements WHERE book_id = ?').run(bookId);
-
-    if (Array.isArray(affectedShelves)) {
-      for (const s of affectedShelves) {
-        if (s && typeof s.shelfId === 'string' && Array.isArray(s.placements)) {
-          replaceSingleShelfPlacementsInTx(db, s.shelfId, s.placements);
-        }
-      }
-    }
-
-    layoutRevision = bumpLayoutRevision(db);
-  });
-
-  tx();
-  if (!found) return null;
-
-  return {
-    ok: true,
-    id: bookId,
-    placements: getAllPlacements(db),
-    revision: layoutRevision,
-    layoutRevision,
-  };
-}
-
-/**
- * Restores a soft-deleted book along with its notes (already preserved in SQLite) and optional placement.
- */
-export function restoreBook(
-  db: Database.Database,
-  bookId: string,
-  baseRevision: number,
-  options?: {
-    placement?: unknown;
-    affectedShelves?: ShelfPlacementsUpdate[];
-  }
+  bookId: string
 ): {
-  book: Book;
+  ok: true;
+  id: string;
   placements: Placement[];
-  notes: BookNote[];
-  revision: number;
-  layoutRevision: number;
+  evictedBookIds: string[];
+  library: FullLibraryResponse;
 } | null {
-  let found = false;
-  let layoutRevision = 0;
-
-  const tx = db.transaction(() => {
-    assertLayoutRevision(db, baseRevision);
-    const existing = getBookById(db, bookId, { includeDeleted: true });
-    if (!existing) return;
-    found = true;
-
-    db.prepare('UPDATE books SET deleted_at = NULL, updated_at = ? WHERE id = ?').run(
-      nowIso(),
-      bookId
-    );
-
-    if (Array.isArray(options?.affectedShelves) && options.affectedShelves.length > 0) {
-      for (const s of options.affectedShelves) {
-        if (s && typeof s.shelfId === 'string' && Array.isArray(s.placements)) {
-          replaceSingleShelfPlacementsInTx(db, s.shelfId, s.placements);
-        }
-      }
-    } else if (options?.placement) {
-      const parsed = parsePlacementItem(options.placement);
-      if (!parsed || parsed.bookId !== bookId) {
-        throw new Error('Invalid placement payload');
-      }
-      const shelfExists = db
-        .prepare('SELECT 1 FROM shelves WHERE id = ?')
-        .get(parsed.shelfId);
-      if (!shelfExists) {
-        throw new Error('Target shelf not found');
-      }
-      db.prepare(`
-        INSERT INTO placements (book_id, shelf_id, x, y, rotated)
-        VALUES (?, ?, ?, ?, ?)
-        ON CONFLICT(book_id) DO UPDATE SET
-          shelf_id = excluded.shelf_id,
-          x = excluded.x,
-          y = excluded.y,
-          rotated = excluded.rotated
-      `).run(parsed.bookId, parsed.shelfId, parsed.x, parsed.y, parsed.rotated);
-      validateShelvesInTx(db, [parsed.shelfId]);
-    }
-
-    layoutRevision = bumpLayoutRevision(db);
-  });
-
-  tx();
-  if (!found) return null;
-
-  return {
-    book: getBookById(db, bookId)!,
-    placements: getAllPlacements(db),
-    notes: getNotesForBook(db, bookId),
-    revision: layoutRevision,
-    layoutRevision,
-  };
-}
-
-/**
- * Explicitly permanent delete (cascades notes & placements). Only invoked when explicitly confirmed.
- */
-export function purgeBook(
-  db: Database.Database,
-  bookId: string,
-  baseRevision: number
-): { ok: true; id: string; revision: number; layoutRevision: number } | null {
   let deleted = false;
-  let layoutRevision = 0;
+  let evictedBookIds: string[] = [];
 
   const tx = db.transaction(() => {
-    assertLayoutRevision(db, baseRevision);
+    const existingPlacement = db
+      .prepare('SELECT shelf_id FROM placements WHERE book_id = ?')
+      .get(bookId) as { shelf_id: string } | undefined;
+
     const res = db.prepare('DELETE FROM books WHERE id = ?').run(bookId);
-    if (res.changes > 0) {
-      deleted = true;
-      layoutRevision = bumpLayoutRevision(db);
+    if (res.changes === 0) return;
+    deleted = true;
+
+    if (existingPlacement) {
+      const settled = settleAndPersistShelvesInTx(db, [existingPlacement.shelf_id]);
+      evictedBookIds = settled.evictedBookIds;
     }
   });
 
   tx();
   if (!deleted) return null;
-  return { ok: true, id: bookId, revision: layoutRevision, layoutRevision };
+
+  const library = getFullLibrary(db, { includePrivateFields: true });
+  return {
+    ok: true,
+    id: bookId,
+    placements: library.placements,
+    evictedBookIds,
+    library,
+  };
 }
 
 /**
- * Granular placement mutation for moving, rotating, placing, or unplacing a single book
- * (with optional settled placements for affected shelf(s)).
+ * Authoritative placement mutation: accepts the client's placement intent for a single book,
+ * validates bounds/overlap/cutout/center-of-mass support and settles affected shelves via
+ * `src/engine/physics` inside the transaction, returning the authoritative library state.
  */
 export function setBookPlacement(
   db: Database.Database,
   bookId: string,
-  baseRevision: number,
-  options: {
-    placement: unknown | null;
-    affectedShelves?: ShelfPlacementsUpdate[];
-  }
-): { placements: Placement[]; revision: number; layoutRevision: number } | null {
+  rawPlacement: unknown | null
+): {
+  placements: Placement[];
+  evictedBookIds: string[];
+  library: FullLibraryResponse;
+} | null {
   let found = false;
-  let layoutRevision = 0;
+  let evictedBookIds: string[] = [];
 
   const tx = db.transaction(() => {
-    assertLayoutRevision(db, baseRevision);
-    const existing = getBookById(db, bookId);
-    if (!existing) return;
+    const book = getBookById(db, bookId);
+    if (!book) return;
     found = true;
 
     const oldPlacement = db
       .prepare('SELECT shelf_id FROM placements WHERE book_id = ?')
       .get(bookId) as { shelf_id: string } | undefined;
 
-    if (Array.isArray(options.affectedShelves) && options.affectedShelves.length > 0) {
-      // Remove book's old placement first in case it moved off a shelf
-      db.prepare('DELETE FROM placements WHERE book_id = ?').run(bookId);
-      const updatedShelfIds = new Set<string>();
-      for (const s of options.affectedShelves) {
-        if (s && typeof s.shelfId === 'string' && Array.isArray(s.placements)) {
-          replaceSingleShelfPlacementsInTx(db, s.shelfId, s.placements);
-          updatedShelfIds.add(s.shelfId);
-        }
-      }
-      if (oldPlacement && !updatedShelfIds.has(oldPlacement.shelf_id)) {
-        validateShelvesInTx(db, [oldPlacement.shelf_id]);
-      }
-    } else if (options.placement === null) {
+    if (rawPlacement === null) {
       db.prepare('DELETE FROM placements WHERE book_id = ?').run(bookId);
       if (oldPlacement) {
-        validateShelvesInTx(db, [oldPlacement.shelf_id]);
+        const settled = settleAndPersistShelvesInTx(db, [oldPlacement.shelf_id]);
+        evictedBookIds = settled.evictedBookIds;
       }
-    } else {
-      const parsed = parsePlacementItem(options.placement);
-      if (!parsed || parsed.bookId !== bookId) {
-        throw new Error('Invalid placement payload');
-      }
-      const shelfExists = db
-        .prepare('SELECT 1 FROM shelves WHERE id = ?')
-        .get(parsed.shelfId);
-      if (!shelfExists) {
-        throw new Error('Target shelf not found');
-      }
-      db.prepare(`
-        INSERT INTO placements (book_id, shelf_id, x, y, rotated)
-        VALUES (?, ?, ?, ?, ?)
-        ON CONFLICT(book_id) DO UPDATE SET
-          shelf_id = excluded.shelf_id,
-          x = excluded.x,
-          y = excluded.y,
-          rotated = excluded.rotated
-      `).run(parsed.bookId, parsed.shelfId, parsed.x, parsed.y, parsed.rotated);
-
-      const touched = new Set<string>([parsed.shelfId]);
-      if (oldPlacement) touched.add(oldPlacement.shelf_id);
-      validateShelvesInTx(db, touched);
+      return;
     }
 
-    layoutRevision = bumpLayoutRevision(db);
+    const parsed = parsePlacementItem(rawPlacement, bookId);
+    if (!parsed || parsed.bookId !== bookId) {
+      throw new Error('Invalid placement payload');
+    }
+
+    const allShelves = getAllShelves(db);
+    const targetShelf = allShelves.find((s) => s.id === parsed.shelfId);
+    if (!targetShelf) {
+      throw new Error('Target shelf not found');
+    }
+
+    // Validate intended target placement against other books on targetShelf before committing
+    const books = getAllBooks(db);
+    const bookMap = new Map(books.map((b) => [b.id, b]));
+    const allPlacements = getAllPlacements(db);
+    const others = getPlacedBookRects(targetShelf.id, allPlacements, bookMap, bookId);
+    const { w, h } = getVisualDimensions(book, parsed.orientation);
+    const rect = { x: parsed.x, y: parsed.y, w, h };
+
+    const check = validateRectInShelf(targetShelf, rect, others);
+    if (!check.valid) {
+      throw new Error(`Invalid placement on "${targetShelf.name}": ${check.reason}`);
+    }
+    if (!isPlacementSupported(rect.x, rect.w, rect.y, others)) {
+      throw new Error(
+        `Invalid placement on "${targetShelf.name}": Floating or insufficiently supported placement`
+      );
+    }
+
+    db.prepare(`
+      INSERT INTO placements (book_id, shelf_id, x, y, rotated)
+      VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(book_id) DO UPDATE SET
+        shelf_id = excluded.shelf_id,
+        x = excluded.x,
+        y = excluded.y,
+        rotated = excluded.rotated
+    `).run(parsed.bookId, parsed.shelfId, parsed.x, parsed.y, parsed.rotated);
+
+    // Settle any shelf the book moved away from (or moved within) so formerly stacked books drop cleanly
+    const shelvesToSettle = new Set<string>();
+    if (oldPlacement) {
+      shelvesToSettle.add(oldPlacement.shelf_id);
+    }
+    if (shelvesToSettle.size > 0) {
+      const settled = settleAndPersistShelvesInTx(db, shelvesToSettle);
+      evictedBookIds = settled.evictedBookIds;
+    }
+
+    const touched = new Set<string>([parsed.shelfId]);
+    if (oldPlacement) touched.add(oldPlacement.shelf_id);
+    validateShelvesInTx(db, touched);
   });
 
   tx();
   if (!found) return null;
-  return { placements: getAllPlacements(db), revision: layoutRevision, layoutRevision };
+
+  const library = getFullLibrary(db, { includePrivateFields: true });
+  return {
+    placements: library.placements,
+    evictedBookIds,
+    library,
+  };
 }
 
 /**
- * Granular placement update for a single shelf (e.g., Return All to Inventory or Undo).
+ * Replaces all placements on a single shelf (e.g., Return All to Inventory or Undo),
+ * validating via `src/engine/physics` inside the transaction.
  */
 export function replaceShelfPlacements(
   db: Database.Database,
   shelfId: string,
-  rawPlacements: unknown[],
-  baseRevision: number
-): { placements: Placement[]; revision: number; layoutRevision: number } | null {
+  rawPlacements: unknown[]
+): { placements: Placement[]; library: FullLibraryResponse } | null {
   let found = false;
-  let layoutRevision = 0;
 
   const tx = db.transaction(() => {
-    assertLayoutRevision(db, baseRevision);
     const shelf = db.prepare('SELECT 1 FROM shelves WHERE id = ?').get(shelfId);
     if (!shelf) return;
     found = true;
 
     replaceSingleShelfPlacementsInTx(db, shelfId, rawPlacements);
-    layoutRevision = bumpLayoutRevision(db);
   });
 
   tx();
   if (!found) return null;
-  return { placements: getAllPlacements(db), revision: layoutRevision, layoutRevision };
+
+  const library = getFullLibrary(db, { includePrivateFields: true });
+  return { placements: library.placements, library };
 }

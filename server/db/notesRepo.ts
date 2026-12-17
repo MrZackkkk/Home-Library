@@ -6,7 +6,6 @@ import {
   normalizeOptionalText,
   nowIso,
 } from './helpers.js';
-import { bumpMetadataRevision, getLayoutRevision } from './revision.js';
 
 interface NoteRow {
   id: string;
@@ -30,28 +29,16 @@ function rowToNote(row: NoteRow): BookNote {
   };
 }
 
-export function getAllActiveNotes(db: Database.Database): BookNote[] {
+export function getAllNotes(db: Database.Database): BookNote[] {
   const rows = db
-    .prepare(
-      `SELECT n.*
-       FROM notes n
-       INNER JOIN books b ON b.id = n.book_id
-       WHERE b.deleted_at IS NULL
-       ORDER BY n.created_at DESC, n.rowid DESC`
-    )
+    .prepare('SELECT * FROM notes ORDER BY created_at DESC, rowid DESC')
     .all() as NoteRow[];
   return rows.map(rowToNote);
 }
 
 export function getNotesForBook(db: Database.Database, bookId: string): BookNote[] {
   const rows = db
-    .prepare(
-      `SELECT n.*
-       FROM notes n
-       INNER JOIN books b ON b.id = n.book_id
-       WHERE n.book_id = ? AND b.deleted_at IS NULL
-       ORDER BY n.created_at DESC, n.rowid DESC`
-    )
+    .prepare('SELECT * FROM notes WHERE book_id = ? ORDER BY created_at DESC, rowid DESC')
     .all(bookId) as NoteRow[];
   return rows.map(rowToNote);
 }
@@ -64,22 +51,15 @@ export function createNote(
     content?: unknown;
     page_number?: unknown;
   }
-): { note: BookNote; revision: number; layoutRevision: number; metadataRevision: number } | null {
+): BookNote | null {
   const content = typeof input.content === 'string' ? input.content.trim() : '';
   if (!content) {
     throw new Error('Note content cannot be empty');
   }
 
-  let result: {
-    note: BookNote;
-    revision: number;
-    layoutRevision: number;
-    metadataRevision: number;
-  } | null = null;
+  let result: BookNote | null = null;
   const tx = db.transaction(() => {
-    const book = db
-      .prepare('SELECT 1 FROM books WHERE id = ? AND deleted_at IS NULL')
-      .get(bookId);
+    const book = db.prepare('SELECT 1 FROM books WHERE id = ?').get(bookId);
     if (!book) return;
 
     const id = generateServerId('note');
@@ -92,10 +72,8 @@ export function createNote(
       VALUES (?, ?, ?, ?, ?, ?, ?)
     `).run(id, bookId, type, content, pageNumber, ts, ts);
 
-    const metadataRevision = bumpMetadataRevision(db);
-    const layoutRevision = getLayoutRevision(db);
     const row = db.prepare('SELECT * FROM notes WHERE id = ?').get(id) as NoteRow;
-    result = { note: rowToNote(row), revision: layoutRevision, layoutRevision, metadataRevision };
+    result = rowToNote(row);
   });
 
   tx();
@@ -110,21 +88,11 @@ export function updateNote(
     content?: unknown;
     page_number?: unknown;
   }
-): { note: BookNote; revision: number; layoutRevision: number; metadataRevision: number } | null {
-  let result: {
-    note: BookNote;
-    revision: number;
-    layoutRevision: number;
-    metadataRevision: number;
-  } | null = null;
+): BookNote | null {
+  let result: BookNote | null = null;
   const tx = db.transaction(() => {
     const existing = db
-      .prepare(
-        `SELECT n.*
-         FROM notes n
-         INNER JOIN books b ON b.id = n.book_id
-         WHERE n.id = ? AND b.deleted_at IS NULL`
-      )
+      .prepare('SELECT * FROM notes WHERE id = ?')
       .get(noteId) as NoteRow | undefined;
     if (!existing) return;
 
@@ -150,10 +118,8 @@ export function updateNote(
       WHERE id = ?
     `).run(type, content, pageNumber, nowIso(), noteId);
 
-    const metadataRevision = bumpMetadataRevision(db);
-    const layoutRevision = getLayoutRevision(db);
     const row = db.prepare('SELECT * FROM notes WHERE id = ?').get(noteId) as NoteRow;
-    result = { note: rowToNote(row), revision: layoutRevision, layoutRevision, metadataRevision };
+    result = rowToNote(row);
   });
 
   tx();
@@ -163,23 +129,8 @@ export function updateNote(
 export function deleteNote(
   db: Database.Database,
   noteId: string
-): { ok: true; id: string; revision: number; layoutRevision: number; metadataRevision: number } | null {
-  let result: {
-    ok: true;
-    id: string;
-    revision: number;
-    layoutRevision: number;
-    metadataRevision: number;
-  } | null = null;
-  const tx = db.transaction(() => {
-    const res = db.prepare('DELETE FROM notes WHERE id = ?').run(noteId);
-    if (res.changes > 0) {
-      const metadataRevision = bumpMetadataRevision(db);
-      const layoutRevision = getLayoutRevision(db);
-      result = { ok: true, id: noteId, revision: layoutRevision, layoutRevision, metadataRevision };
-    }
-  });
-
-  tx();
-  return result;
+): { ok: true; id: string } | null {
+  const res = db.prepare('DELETE FROM notes WHERE id = ?').run(noteId);
+  if (res.changes === 0) return null;
+  return { ok: true, id: noteId };
 }

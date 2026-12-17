@@ -1,35 +1,27 @@
 import type {
   Book,
   BookNote,
-  DeletedBookSummary,
   LibraryState,
   NoteType,
   Placement,
   ReadingStatus,
   Shelf,
-  ShelfPlacementsUpdate,
 } from '../types';
 
 export class ApiError extends Error {
   status: number;
-  code?: string;
-  currentRevision?: number;
   protectUserWrites?: boolean;
 
   constructor(
     message: string,
     status: number,
     extra?: {
-      code?: string;
-      currentRevision?: number;
       protectUserWrites?: boolean;
     }
   ) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
-    this.code = extra?.code;
-    this.currentRevision = extra?.currentRevision;
     this.protectUserWrites = extra?.protectUserWrites;
   }
 }
@@ -47,9 +39,6 @@ async function parseJsonOrThrow<T>(res: Response): Promise<T> {
     const message =
       typeof obj.error === 'string' ? obj.error : `Request failed (HTTP ${res.status})`;
     throw new ApiError(message, res.status, {
-      code: typeof obj.code === 'string' ? obj.code : undefined,
-      currentRevision:
-        typeof obj.currentRevision === 'number' ? obj.currentRevision : undefined,
       protectUserWrites:
         typeof obj.protectUserWrites === 'boolean' ? obj.protectUserWrites : undefined,
     });
@@ -187,7 +176,7 @@ export async function updateBookNote(
 
 export async function deleteBookNote(
   noteId: string
-): Promise<{ ok: boolean; id: string; revision: number }> {
+): Promise<{ ok: boolean; id: string }> {
   const res = await fetch(`/api/notes/${encodeURIComponent(noteId)}`, {
     method: 'DELETE',
     credentials: 'same-origin',
@@ -195,7 +184,7 @@ export async function deleteBookNote(
   return parseJsonOrThrow(res);
 }
 
-// ===== Granular Admin Write API (Optimistic Concurrency via baseRevision) =====
+// ===== Owner Catalog & Layout Write API =====
 
 export interface BookCatalogInput {
   id?: string;
@@ -207,163 +196,99 @@ export interface BookCatalogInput {
 }
 
 export async function createAdminBook(
-  input: BookCatalogInput,
-  baseRevision: number
-): Promise<{ book: Book; revision: number }> {
+  input: BookCatalogInput
+): Promise<{ book: Book; library: LibraryState }> {
   const res = await fetch('/api/admin/books', {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-Base-Revision': String(baseRevision),
-    },
+    headers: { 'Content-Type': 'application/json' },
     credentials: 'same-origin',
-    body: JSON.stringify({ ...input, baseRevision }),
+    body: JSON.stringify(input),
   });
   return parseJsonOrThrow(res);
 }
 
 export async function updateAdminBook(
   bookId: string,
-  input: BookCatalogInput,
-  baseRevision: number,
-  affectedShelves?: ShelfPlacementsUpdate[]
-): Promise<{ book: Book; placements: Placement[]; revision: number }> {
+  input: BookCatalogInput
+): Promise<{
+  book: Book;
+  placements: Placement[];
+  evictedBookIds: string[];
+  library: LibraryState;
+}> {
   const res = await fetch(`/api/admin/books/${encodeURIComponent(bookId)}`, {
     method: 'PUT',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-Base-Revision': String(baseRevision),
-    },
+    headers: { 'Content-Type': 'application/json' },
     credentials: 'same-origin',
-    body: JSON.stringify({ ...input, baseRevision, affectedShelves }),
+    body: JSON.stringify(input),
   });
   return parseJsonOrThrow(res);
 }
 
-export async function softDeleteAdminBook(
-  bookId: string,
-  baseRevision: number,
-  affectedShelves?: ShelfPlacementsUpdate[]
-): Promise<{ ok: boolean; id: string; placements: Placement[]; revision: number }> {
+export async function deleteAdminBook(
+  bookId: string
+): Promise<{
+  ok: boolean;
+  id: string;
+  placements: Placement[];
+  evictedBookIds: string[];
+  library: LibraryState;
+}> {
   const res = await fetch(`/api/admin/books/${encodeURIComponent(bookId)}`, {
     method: 'DELETE',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-Base-Revision': String(baseRevision),
-    },
     credentials: 'same-origin',
-    body: JSON.stringify({ baseRevision, affectedShelves }),
-  });
-  return parseJsonOrThrow(res);
-}
-
-export async function restoreAdminBook(
-  bookId: string,
-  baseRevision: number,
-  options?: {
-    placement?: Placement | null;
-    affectedShelves?: ShelfPlacementsUpdate[];
-  }
-): Promise<{ book: Book; placements: Placement[]; notes: BookNote[]; revision: number }> {
-  const res = await fetch(`/api/admin/books/${encodeURIComponent(bookId)}/restore`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-Base-Revision': String(baseRevision),
-    },
-    credentials: 'same-origin',
-    body: JSON.stringify({
-      baseRevision,
-      placement: options?.placement ?? null,
-      affectedShelves: options?.affectedShelves,
-    }),
   });
   return parseJsonOrThrow(res);
 }
 
 export async function setAdminBookPlacement(
   bookId: string,
-  baseRevision: number,
-  options: {
-    placement: Placement | null;
-    affectedShelves?: ShelfPlacementsUpdate[];
-  }
-): Promise<{ ok: boolean; placements: Placement[]; revision: number }> {
+  placement: Placement | null
+): Promise<{
+  ok: boolean;
+  placements: Placement[];
+  evictedBookIds: string[];
+  library: LibraryState;
+}> {
   const res = await fetch(`/api/admin/books/${encodeURIComponent(bookId)}/placement`, {
     method: 'PUT',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-Base-Revision': String(baseRevision),
-    },
+    headers: { 'Content-Type': 'application/json' },
     credentials: 'same-origin',
-    body: JSON.stringify({
-      baseRevision,
-      placement: options.placement,
-      affectedShelves: options.affectedShelves,
-    }),
+    body: JSON.stringify({ placement }),
   });
   return parseJsonOrThrow(res);
 }
 
 export async function updateAdminShelves(
   shelves: Shelf[],
-  placements: Placement[],
-  baseRevision: number
-): Promise<{ ok: boolean; shelves: Shelf[]; placements: Placement[]; revision: number }> {
+  placements?: Placement[]
+): Promise<{
+  ok: boolean;
+  shelves: Shelf[];
+  placements: Placement[];
+  evictedBookIds: string[];
+  library: LibraryState;
+}> {
   const res = await fetch('/api/admin/shelves', {
     method: 'PUT',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-Base-Revision': String(baseRevision),
-    },
+    headers: { 'Content-Type': 'application/json' },
     credentials: 'same-origin',
-    body: JSON.stringify({ shelves, placements, baseRevision }),
+    body: JSON.stringify(placements !== undefined ? { shelves, placements } : { shelves }),
   });
   return parseJsonOrThrow(res);
 }
 
 export async function replaceAdminShelfPlacements(
   shelfId: string,
-  placements: Placement[],
-  baseRevision: number
-): Promise<{ ok: boolean; placements: Placement[]; revision: number }> {
+  placements: Placement[]
+): Promise<{ ok: boolean; placements: Placement[]; library: LibraryState }> {
   const res = await fetch(
     `/api/admin/shelves/${encodeURIComponent(shelfId)}/placements`,
     {
       method: 'PUT',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Base-Revision': String(baseRevision),
-      },
+      headers: { 'Content-Type': 'application/json' },
       credentials: 'same-origin',
-      body: JSON.stringify({ placements, baseRevision }),
-    }
-  );
-  return parseJsonOrThrow(res);
-}
-
-export async function fetchAdminTrash(): Promise<{ books: DeletedBookSummary[] }> {
-  const res = await fetch('/api/admin/trash', {
-    cache: 'no-store',
-    credentials: 'same-origin',
-  });
-  return parseJsonOrThrow(res);
-}
-
-export async function purgeAdminBook(
-  bookId: string,
-  baseRevision: number
-): Promise<{ ok: boolean; id: string; revision: number }> {
-  const res = await fetch(
-    `/api/admin/books/${encodeURIComponent(bookId)}?permanent=true`,
-    {
-      method: 'DELETE',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Base-Revision': String(baseRevision),
-      },
-      credentials: 'same-origin',
-      body: JSON.stringify({ baseRevision }),
+      body: JSON.stringify({ placements }),
     }
   );
   return parseJsonOrThrow(res);
@@ -386,8 +311,7 @@ export async function fetchAdminExportJson(): Promise<{ filename: string; conten
 }
 
 export async function importAdminBackup(
-  rawPayload: unknown,
-  baseRevision: number
+  rawPayload: unknown
 ): Promise<{
   ok: boolean;
   shelvesCount: number;
@@ -398,12 +322,9 @@ export async function importAdminBackup(
 }> {
   const res = await fetch('/api/admin/import', {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-Base-Revision': String(baseRevision),
-    },
+    headers: { 'Content-Type': 'application/json' },
     credentials: 'same-origin',
-    body: JSON.stringify({ baseRevision, backup: rawPayload }),
+    body: JSON.stringify({ backup: rawPayload }),
   });
   return parseJsonOrThrow(res);
 }

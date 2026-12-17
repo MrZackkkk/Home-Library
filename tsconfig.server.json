@@ -14,5 +14,6 @@
     "noUnusedParameters": true,
     "noFallthroughCasesInSwitch": true
   },
-  "include": ["server/**/*.ts", "src/engine/physics.ts", "src/types.ts", "src/shared/**/*.ts"]
+  "include": ["server/**/*.ts", "src/engine/physics.ts", "src/types.ts", "src/shared/**/*.ts"],
+  "exclude": ["node_modules", "dist", "dist-server", "tests"]
 }

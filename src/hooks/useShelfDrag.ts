@@ -64,7 +64,6 @@ interface UseShelfDragOptions {
     originShelfId?: string,
     onDone?: () => void
   ) => void;
-  onClearTooltip: () => void;
   showToast: (text: string, tone?: 'info' | 'warning' | 'error') => void;
 }
 
@@ -77,7 +76,6 @@ export function useShelfDrag({
   canvasRef,
   onSelectBook,
   onPlaceBook,
-  onClearTooltip,
   showToast,
 }: UseShelfDragOptions) {
   const [drag, setDrag] = useState<DragSession | null>(null);
@@ -287,9 +285,6 @@ export function useShelfDrag({
 
       if (!nowDragging) return active;
 
-      if (!active.isDragging) {
-        onClearTooltip();
-      }
       const evalRes = evaluateDragAtPointer(
         active,
         sample.clientX,
@@ -432,7 +427,6 @@ export function useShelfDrag({
     isDragActive,
     canvasRef,
     evaluateDragAtPointer,
-    onClearTooltip,
     onPlaceBook,
     onSelectBook,
     refreshRectCache,
@@ -444,7 +438,6 @@ export function useShelfDrag({
       if (!enabled) return;
       if (e.pointerType === 'mouse' && e.button !== 0) return;
       e.preventDefault();
-      onClearTooltip();
       refreshRectCache();
       const { w, h } = getVisualDimensions(book, 'vertical');
       setDrag({
@@ -465,7 +458,7 @@ export function useShelfDrag({
         altPressed: e.altKey,
       });
     },
-    [enabled, onClearTooltip, refreshRectCache]
+    [enabled, refreshRectCache]
   );
 
   const startShelfDrag = useCallback(

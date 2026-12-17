@@ -28,10 +28,8 @@ function shelfScaleSwManifestPlugin(): Plugin {
       if (fs.existsSync(assetsDir)) {
         const entries = fs.readdirSync(assetsDir).sort();
         for (const file of entries) {
-          // Precache core Reader shell JS/CSS and modern woff2 latin/cyrillic fonts;
-          // lazy admin chunks and extra font subsets cache on-demand via fetch handler.
-          const isLazyAdmin = /^AdminPage-.*\.js$/i.test(file);
-          if (isLazyAdmin) continue;
+          // Precache core app shell JS/CSS and modern woff2 latin/cyrillic fonts;
+          // extra font subsets cache on-demand via fetch handler.
           const isCoreBundle = /\.(js|css|svg|png)$/i.test(file);
           const isCoreFont =
             /\.woff2$/i.test(file) && /(latin|cyrillic)(?!-ext)/i.test(file);

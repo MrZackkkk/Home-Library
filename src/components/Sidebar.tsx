@@ -15,6 +15,7 @@ import {
   normalizeHex,
 } from '../engine/defaults';
 import { formatCm } from '../engine/physics';
+import { getRenderedSpineColor } from '../engine/spineColor';
 import { BOOK_LIMITS } from '../shared/validation';
 import type { Book, Placement, Shelf } from '../types';
 
@@ -206,7 +207,8 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
     }
   };
 
-  const previewTextColor = getContrastTextColor(color);
+  const renderedPreviewColor = getRenderedSpineColor(color);
+  const previewTextColor = getContrastTextColor(renderedPreviewColor);
 
   return (
     <aside
@@ -303,7 +305,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
               <div
                 className="spine-live-preview"
                 style={{
-                  backgroundColor: color,
+                  backgroundColor: renderedPreviewColor,
                   color: previewTextColor,
                 }}
                 title={`Auto-computed contrast text: ${
@@ -446,7 +448,8 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
               const isPlaced = Boolean(placement);
               const isSelected = selectedBookId === book.id;
               const isEditing = editingBook?.id === book.id;
-              const textColor = getContrastTextColor(book.color);
+              const renderedSpineColor = getRenderedSpineColor(book.color);
+              const textColor = getContrastTextColor(renderedSpineColor);
 
               return (
                 <div
@@ -483,7 +486,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                   <div
                     className="inventory-item__spine"
                     style={{
-                      backgroundColor: book.color,
+                      backgroundColor: renderedSpineColor,
                       color: textColor,
                       width: `${Math.max(10, Math.min(24, Math.round(book.width * 3.5)))}px`,
                     }}

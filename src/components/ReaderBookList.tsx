@@ -6,7 +6,8 @@ import {
   MessageSquareText,
 } from 'lucide-react';
 import { formatCm } from '../engine/physics';
-import type { MatchingNoteSnippet } from '../hooks/useReaderLibrary';
+import { getRenderedSpineColor } from '../engine/spineColor';
+import type { MatchingNoteSnippet } from '../hooks/useLibraryWorkspace';
 import type {
   Book,
   BookNote,
@@ -77,7 +78,7 @@ export const ReaderBookList: React.FC<ReaderBookListProps> = ({
               <div
                 className="reader-book-card__spine"
                 style={{
-                  backgroundColor: book.color,
+                  backgroundColor: getRenderedSpineColor(book.color),
                   width: `${Math.max(10, Math.min(20, Math.round(book.width * 3.5)))}px`,
                 }}
               />

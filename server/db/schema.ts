@@ -24,22 +24,6 @@ export function initDatabase(options?: string | InitDatabaseOptions): Database.D
   db.pragma('busy_timeout = 5000');
 
   db.exec(`
-    CREATE TABLE IF NOT EXISTS library_meta (
-      key TEXT PRIMARY KEY,
-      value TEXT NOT NULL
-    );
-
-    INSERT OR IGNORE INTO library_meta (key, value) VALUES ('revision', '1');
-    INSERT OR IGNORE INTO library_meta (key, value) VALUES ('layout_revision', '1');
-    INSERT OR IGNORE INTO library_meta (key, value) VALUES ('metadata_revision', '1');
-
-    CREATE TABLE IF NOT EXISTS revoked_tokens (
-      jti TEXT PRIMARY KEY,
-      expires_at INTEGER NOT NULL
-    );
-
-    CREATE INDEX IF NOT EXISTS idx_revoked_tokens_expires_at ON revoked_tokens(expires_at);
-
     CREATE TABLE IF NOT EXISTS shelves (
       id TEXT PRIMARY KEY,
       name TEXT NOT NULL,
@@ -68,7 +52,6 @@ export function initDatabase(options?: string | InitDatabaseOptions): Database.D
       finished_at TEXT,
       loaned_to TEXT,
       loaned_at TEXT,
-      deleted_at TEXT DEFAULT NULL,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
@@ -101,34 +84,28 @@ export function initDatabase(options?: string | InitDatabaseOptions): Database.D
 }
 
 /**
- * Idempotent upgrades for existing SQLite databases created prior to soft-delete / revision support.
+ * Idempotent upgrades for existing SQLite databases while preserving all user data
+ * (shelves, active books, placements, and notes).
  */
 function runSchemaMigrations(db: Database.Database): void {
-  const columns = db.prepare('PRAGMA table_info(books)').all() as { name: string }[];
-  const hasDeletedAt = columns.some((c) => c.name === 'deleted_at');
-  if (!hasDeletedAt) {
-    db.exec('ALTER TABLE books ADD COLUMN deleted_at TEXT DEFAULT NULL');
-  }
-  db.exec('CREATE INDEX IF NOT EXISTS idx_books_deleted_at ON books(deleted_at)');
+  const tx = db.transaction(() => {
+    // Drop legacy token-revocation table if present
+    db.exec(`
+      DROP INDEX IF EXISTS idx_revoked_tokens_expires_at;
+      DROP TABLE IF EXISTS revoked_tokens;
+      DROP TABLE IF EXISTS library_meta;
+    `);
 
-  // Migrate existing single revision key to layout_revision if needed
-  const layoutRow = db
-    .prepare("SELECT value FROM library_meta WHERE key = 'layout_revision'")
-    .get() as { value: string } | undefined;
-  const legacyRow = db
-    .prepare("SELECT value FROM library_meta WHERE key = 'revision'")
-    .get() as { value: string } | undefined;
-  if (!layoutRow && legacyRow) {
-    db.prepare(
-      "INSERT OR REPLACE INTO library_meta (key, value) VALUES ('layout_revision', ?)"
-    ).run(legacyRow.value);
-  }
-  db.prepare(
-    "INSERT OR IGNORE INTO library_meta (key, value) VALUES ('metadata_revision', '1')"
-  ).run();
-
-  // Prune any already-expired revoked session tokens on startup
-  db.prepare('DELETE FROM revoked_tokens WHERE expires_at <= ?').run(Date.now());
+    // Cleanly remove legacy soft-delete column while keeping all active books, placements, and notes intact
+    const columns = db.prepare('PRAGMA table_info(books)').all() as { name: string }[];
+    const hasDeletedAt = columns.some((c) => c.name === 'deleted_at');
+    if (hasDeletedAt) {
+      db.prepare('DELETE FROM books WHERE deleted_at IS NOT NULL').run();
+      db.exec('DROP INDEX IF EXISTS idx_books_deleted_at');
+      db.exec('ALTER TABLE books DROP COLUMN deleted_at');
+    }
+  });
+  tx();
 }
 
 function runInitialMigrationIfEmpty(

@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import Database from 'better-sqlite3';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { CONTENT_SECURITY_POLICY, createApp } from '../server/app.js';
@@ -17,7 +18,7 @@ function makeTempDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'shelfscale-test-'));
 }
 
-describe('ShelfScale Backend Security, Concurrency & Data-Safety Integration Tests', () => {
+describe('ShelfScale Backend Security, Physics & Data-Safety Integration Tests', () => {
   let tmpDir: string;
   let dbPath: string;
   let savedEnv: NodeJS.ProcessEnv;
@@ -48,14 +49,11 @@ describe('ShelfScale Backend Security, Concurrency & Data-Safety Integration Tes
     return agent;
   }
 
-  it('1. Rejects destructive whole-state overwrites and blocks invalid-revision restores after load failure', async () => {
+  it('1. Removes legacy state/trash endpoints and redirects /admin to unified / workspace', async () => {
     const db = initDatabase({ dbPath, skipCwdMigration: true });
     const app = createApp(db, { distDir: path.join(tmpDir, 'no-dist') });
     const agent = await loginAgent(app);
 
-    // Seed one real book
-    const initial = await agent.get('/api/library').expect(200);
-    const rev1 = initial.body.revision as number;
     const created = await agent
       .post('/api/admin/books')
       .send({
@@ -64,195 +62,176 @@ describe('ShelfScale Backend Security, Concurrency & Data-Safety Integration Tes
         height: 21,
         width: 2.5,
         depth: 14,
-        baseRevision: rev1,
       })
       .expect(201);
     expect(created.body.book.title).toBe('Real Library Book');
+    expect(created.body.library.books).toHaveLength(1);
+    expect(created.body.revision).toBeUndefined();
+    expect(created.body.layoutRevision).toBeUndefined();
 
-    // Old blind full-state overwrite endpoint must not exist
-    await agent
-      .put('/api/admin/state')
-      .send({ shelves: [], books: [], placements: [] })
-      .expect(404);
+    // Removed legacy endpoints return 404
+    await agent.put('/api/admin/state').send({ shelves: [], books: [], placements: [] }).expect(404);
+    await agent.get('/api/admin/trash').expect(404);
+    await agent.post(`/api/admin/books/${created.body.book.id}/restore`).send({}).expect(404);
 
-    // Import without a valid baseRevision (e.g. client stuck at revision 0 after failed load) is rejected
-    await agent
-      .post('/api/admin/import')
-      .send({ baseRevision: 0, backup: { shelves: initial.body.shelves, books: [] } })
-      .expect(400);
+    // /admin redirects to /
+    const redirectRes = await request(app).get('/admin').expect(302);
+    expect(redirectRes.headers.location).toBe('/');
+    const nestedRedirect = await request(app).get('/admin/studio').expect(302);
+    expect(nestedRedirect.headers.location).toBe('/');
 
-    // Verify real book is completely intact
-    const after = await agent.get('/api/library').expect(200);
-    expect(after.body.books).toHaveLength(1);
-    expect(after.body.books[0].title).toBe('Real Library Book');
-
-    // Static verification: client Admin Studio never falls back to DEFAULT_LIBRARY_STATE
-    const adminStudioSrc = fs.readFileSync(
-      path.resolve(process.cwd(), 'src/hooks/useAdminStudio.ts'),
+    // Client workspace hook never falls back to sample/default books on fetch error
+    const workspaceHookSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/hooks/useLibraryWorkspace.ts'),
       'utf8'
     );
-    expect(adminStudioSrc).not.toContain('DEFAULT_LIBRARY_STATE');
-    expect(adminStudioSrc).toContain("setLoadState('error')");
+    expect(workspaceHookSrc).not.toContain('DEFAULT_LIBRARY_STATE');
+    expect(workspaceHookSrc).toContain("setLoadState('error')");
 
     db.close();
   });
 
-  it('2. Soft-deleting a book and undoing (restoring) brings back the book, placement, and all notes intact', async () => {
+  it('2. Hard-deleting a book cascades placement and notes and settles stacked books via physics', async () => {
     const db = initDatabase({ dbPath, skipCwdMigration: true });
     const app = createApp(db, { distDir: path.join(tmpDir, 'no-dist') });
     const agent = await loginAgent(app);
 
-    const initLib = await agent.get('/api/library').expect(200);
-    let rev = initLib.body.revision as number;
+    // Create two books and stack Book B on top of Book A
+    const bookA = (
+      await agent
+        .post('/api/admin/books')
+        .send({ title: 'Bottom Book', color: '#2D6A74', height: 20, width: 3, depth: 14 })
+        .expect(201)
+    ).body.book;
 
-    // Create book
-    const createRes = await agent
-      .post('/api/admin/books')
-      .send({
-        title: 'Invisible Cities',
-        color: '#2D6A74',
-        height: 20.5,
-        width: 2.0,
-        depth: 13.5,
-        baseRevision: rev,
-      })
-      .expect(201);
-    const bookId = createRes.body.book.id as string;
-    rev = createRes.body.revision as number;
+    const bookB = (
+      await agent
+        .post('/api/admin/books')
+        .send({ title: 'Top Book', color: '#C85A32', height: 18, width: 3, depth: 14 })
+        .expect(201)
+    ).body.book;
 
-    // Place on wall-shelf
-    const placeRes = await agent
-      .put(`/api/admin/books/${bookId}/placement`)
-      .send({
-        baseRevision: rev,
-        placement: {
-          bookId,
-          shelfId: 'wall-shelf',
-          x: 2.0,
-          y: 0,
-          orientation: 'vertical',
-        },
-      })
-      .expect(200);
-    rev = placeRes.body.revision as number;
-
-    // Add two personal notes/quotes
-    const note1 = await agent
-      .post(`/api/books/${bookId}/notes`)
-      .send({ type: 'quote', content: 'Cities, like dreams, are made of desires and fears.', page_number: '44' })
-      .expect(201);
-    rev = note1.body.revision as number;
-
-    const note2 = await agent
-      .post(`/api/books/${bookId}/notes`)
-      .send({ type: 'thought', content: 'Re-read chapter 5 slowly.' })
-      .expect(201);
-    rev = note2.body.revision as number;
-
-    // Soft-delete book via normal admin delete
-    const delRes = await agent
-      .delete(`/api/admin/books/${bookId}`)
-      .send({ baseRevision: rev })
-      .expect(200);
-    rev = delRes.body.revision as number;
-
-    // Active library hides book, placement, and its notes
-    const whileDeleted = await agent.get('/api/library').expect(200);
-    expect(whileDeleted.body.books.find((b: { id: string }) => b.id === bookId)).toBeUndefined();
-    expect(whileDeleted.body.placements.find((p: { bookId: string }) => p.bookId === bookId)).toBeUndefined();
-    expect(whileDeleted.body.notes.filter((n: { book_id: string }) => n.book_id === bookId)).toHaveLength(0);
-
-    // Undo deletion via restore endpoint
-    const restoreRes = await agent
-      .post(`/api/admin/books/${bookId}/restore`)
-      .send({
-        baseRevision: rev,
-        placement: {
-          bookId,
-          shelfId: 'wall-shelf',
-          x: 2.0,
-          y: 0,
-          orientation: 'vertical',
-        },
-      })
-      .expect(200);
-
-    expect(restoreRes.body.book.id).toBe(bookId);
-    expect(restoreRes.body.notes).toHaveLength(2);
-
-    // Verify full library has book, placement, AND both notes restored
-    const afterRestore = await agent.get('/api/library').expect(200);
-    expect(afterRestore.body.books.find((b: { id: string }) => b.id === bookId)).toBeDefined();
-    expect(
-      afterRestore.body.placements.find(
-        (p: { bookId: string; shelfId: string; x: number }) =>
-          p.bookId === bookId && p.shelfId === 'wall-shelf' && p.x === 2.0
-      )
-    ).toBeDefined();
-    const restoredNotes = afterRestore.body.notes.filter(
-      (n: { book_id: string }) => n.book_id === bookId
-    );
-    expect(restoredNotes).toHaveLength(2);
-    expect(restoredNotes.map((n: { content: string }) => n.content)).toContain(
-      'Cities, like dreams, are made of desires and fears.'
-    );
-
-    db.close();
-  });
-
-  it('3. Rejects stale revision writes with 409 Conflict without losing newer books', async () => {
-    const db = initDatabase({ dbPath, skipCwdMigration: true });
-    const app = createApp(db, { distDir: path.join(tmpDir, 'no-dist') });
-    const agent = await loginAgent(app);
-
-    // Both Tab A and Tab B load revision R
-    const libSnap = await agent.get('/api/library').expect(200);
-    const staleRevision = libSnap.body.revision as number;
-
-    // Tab A adds a book -> revision becomes R + 1
-    const tabARes = await agent
-      .post('/api/admin/books')
-      .send({
-        title: 'Tab A Newer Book',
-        color: '#C85A32',
-        height: 22,
-        width: 3,
-        depth: 15,
-        baseRevision: staleRevision,
-      })
-      .expect(201);
-    const newerRevision = tabARes.body.revision as number;
-    expect(newerRevision).toBe(staleRevision + 1);
-
-    // Tab B tries to create a book with staleRevision -> 409 Conflict
-    const conflictCreate = await agent
-      .post('/api/admin/books')
-      .send({
-        title: 'Tab B Stale Book',
-        color: '#4A6B4E',
-        height: 20,
-        width: 2,
-        depth: 13,
-        baseRevision: staleRevision,
-      })
-      .expect(409);
-    expect(conflictCreate.body.code).toBe('REVISION_CONFLICT');
-    expect(conflictCreate.body.currentRevision).toBe(newerRevision);
-
-    // Tab B tries to edit shelves with staleRevision -> 409 Conflict
     await agent
-      .put('/api/admin/shelves')
+      .put(`/api/admin/books/${bookA.id}/placement`)
       .send({
-        baseRevision: staleRevision,
-        shelves: libSnap.body.shelves,
-        placements: [],
+        placement: { shelfId: 'wall-shelf', x: 0, y: 0, orientation: 'horizontal' },
       })
-      .expect(409);
+      .expect(200);
 
-    // Verify Tab A's newer book was NOT lost
-    const latest = await agent.get('/api/library').expect(200);
-    expect(latest.body.books).toHaveLength(1);
-    expect(latest.body.books[0].title).toBe('Tab A Newer Book');
+    await agent
+      .put(`/api/admin/books/${bookB.id}/placement`)
+      .send({
+        placement: { shelfId: 'wall-shelf', x: 1, y: 3, orientation: 'horizontal' },
+      })
+      .expect(200);
+
+    // Add a note to Book A
+    await agent
+      .post(`/api/books/${bookA.id}/notes`)
+      .send({ type: 'quote', content: 'Cascaded on delete', page_number: '12' })
+      .expect(201);
+
+    // Hard-delete Book A -> cascades its placement & note AND settles Book B down to y=0!
+    const delRes = await agent.delete(`/api/admin/books/${bookA.id}`).expect(200);
+    expect(delRes.body.ok).toBe(true);
+    expect(delRes.body.library.books.map((b: { id: string }) => b.id)).toEqual([bookB.id]);
+    expect(delRes.body.library.notes).toHaveLength(0);
+
+    const bPlacement = delRes.body.library.placements.find(
+      (p: { bookId: string }) => p.bookId === bookB.id
+    );
+    expect(bPlacement).toBeDefined();
+    expect(bPlacement.y).toBe(0);
+
+    // Confirm no rows remain in books or notes tables for bookA
+    expect(db.prepare('SELECT COUNT(*) as c FROM books WHERE id = ?').get(bookA.id)).toEqual({
+      c: 0,
+    });
+    expect(db.prepare('SELECT COUNT(*) as c FROM notes WHERE book_id = ?').get(bookA.id)).toEqual({
+      c: 0,
+    });
+
+    db.close();
+  });
+
+  it('3. Server acts as single source of truth for physics settling on placement, resize, and shelf edits', async () => {
+    const db = initDatabase({ dbPath, skipCwdMigration: true });
+    const app = createApp(db, { distDir: path.join(tmpDir, 'no-dist') });
+    const agent = await loginAgent(app);
+
+    const bookA = (
+      await agent
+        .post('/api/admin/books')
+        .send({ title: 'Base Book', color: '#3A4E8C', height: 20, width: 3, depth: 14 })
+        .expect(201)
+    ).body.book;
+
+    const bookB = (
+      await agent
+        .post('/api/admin/books')
+        .send({ title: 'Stacked Book', color: '#6E3B4E', height: 18, width: 3, depth: 14 })
+        .expect(201)
+    ).body.book;
+
+    await agent
+      .put(`/api/admin/books/${bookA.id}/placement`)
+      .send({ placement: { shelfId: 'wall-shelf', x: 0, y: 0, orientation: 'horizontal' } })
+      .expect(200);
+
+    await agent
+      .put(`/api/admin/books/${bookB.id}/placement`)
+      .send({ placement: { shelfId: 'wall-shelf', x: 1, y: 3, orientation: 'horizontal' } })
+      .expect(200);
+
+    // Unplace Book A with ONLY placement: null (no affectedShelves) -> server settles Book B to y=0
+    const unplaceRes = await agent
+      .put(`/api/admin/books/${bookA.id}/placement`)
+      .send({ placement: null })
+      .expect(200);
+    expect(unplaceRes.body.library.placements).toHaveLength(1);
+    expect(unplaceRes.body.library.placements[0]).toMatchObject({
+      bookId: bookB.id,
+      shelfId: 'wall-shelf',
+      x: 1,
+      y: 0,
+    });
+
+    // Resize Book B so it exceeds wall-shelf width (45cm) when horizontal (height=50cm) -> server evicts it
+    const resizeRes = await agent
+      .put(`/api/admin/books/${bookB.id}`)
+      .send({ title: 'Oversized Folio', color: '#6E3B4E', height: 50, width: 3, depth: 14 })
+      .expect(200);
+    expect(resizeRes.body.evictedBookIds).toContain(bookB.id);
+    expect(resizeRes.body.library.placements).toHaveLength(0);
+
+    // Place Book A on a newly added 4th shelf, then remove that shelf -> Book A cleanly unplaced
+    const initLib = (await agent.get('/api/library').expect(200)).body;
+    const fourthShelf = {
+      id: 'desk-shelf',
+      name: 'Desk Shelf',
+      type: 'rect',
+      width: 30,
+      height: 25,
+      depth: 18,
+    };
+    const addShelfRes = await agent
+      .put('/api/admin/shelves')
+      .send({ shelves: [...initLib.shelves, fourthShelf] })
+      .expect(200);
+    expect(addShelfRes.body.shelves).toHaveLength(4);
+
+    await agent
+      .put(`/api/admin/books/${bookA.id}/placement`)
+      .send({ placement: { shelfId: 'desk-shelf', x: 0, y: 0, orientation: 'vertical' } })
+      .expect(200);
+
+    const removeShelfRes = await agent
+      .put('/api/admin/shelves')
+      .send({ shelves: initLib.shelves })
+      .expect(200);
+    expect(removeShelfRes.body.shelves).toHaveLength(3);
+    expect(removeShelfRes.body.evictedBookIds).toContain(bookA.id);
+    expect(removeShelfRes.body.placements).toHaveLength(0);
 
     db.close();
   });
@@ -262,7 +241,6 @@ describe('ShelfScale Backend Security, Concurrency & Data-Safety Integration Tes
     const app = createApp(db, { distDir: path.join(tmpDir, 'no-dist') });
     const authed = await loginAgent(app);
 
-    const initLib = await authed.get('/api/library').expect(200);
     const createRes = await authed
       .post('/api/admin/books')
       .send({
@@ -271,12 +249,10 @@ describe('ShelfScale Backend Security, Concurrency & Data-Safety Integration Tes
         height: 21,
         width: 2.2,
         depth: 14,
-        baseRevision: initLib.body.revision,
       })
       .expect(201);
     const bookId = createRes.body.book.id as string;
 
-    // Owner records borrower & private note
     await authed
       .patch(`/api/books/${bookId}/loan`)
       .send({ loaned_to: 'Maria Petrova', loaned_at: '2026-12-10' })
@@ -316,7 +292,7 @@ describe('ShelfScale Backend Security, Concurrency & Data-Safety Integration Tes
       .send({ loaned_to: 'Attacker', loaned_at: '2026-12-17' })
       .expect(401);
 
-    // Authenticated GET /api/library still returns all private notes & borrower info
+    // Authenticated GET /api/library returns all private notes & borrower info
     const authedLib = await authed.get('/api/library').expect(200);
     expect(authedLib.body.privateFieldsHidden).toBe(false);
     expect(authedLib.body.notes).toHaveLength(1);
@@ -327,7 +303,7 @@ describe('ShelfScale Backend Security, Concurrency & Data-Safety Integration Tes
     db.close();
   });
 
-  it('5. Spoofing X-Forwarded-For does NOT bypass login rate limiting when TRUST_PROXY=false', async () => {
+  it('5. Spoofing X-Forwarded-For does NOT bypass login rate limiting when TRUST_PROXY=false and bounds memory', async () => {
     expect(parseTrustProxy(undefined)).toBe(false);
     expect(parseTrustProxy('false')).toBe(false);
     expect(parseTrustProxy('1')).toBe(1);
@@ -341,7 +317,6 @@ describe('ShelfScale Backend Security, Concurrency & Data-Safety Integration Tes
       loginRateLimitWindowMs: 60_000,
     });
 
-    // 3 failed attempts each forging a completely different X-Forwarded-For IP
     for (let i = 1; i <= 3; i++) {
       await request(app)
         .post('/api/auth/login')
@@ -350,7 +325,6 @@ describe('ShelfScale Backend Security, Concurrency & Data-Safety Integration Tes
         .expect(401);
     }
 
-    // 4th attempt with another spoofed X-Forwarded-For IP must still be rate-limited (429)
     const blocked = await request(app)
       .post('/api/auth/login')
       .set('X-Forwarded-For', '198.51.100.99')
@@ -358,11 +332,31 @@ describe('ShelfScale Backend Security, Concurrency & Data-Safety Integration Tes
       .expect(429);
     expect(blocked.body.error).toMatch(/too many login attempts/i);
 
+    let fakeNow = 1_000_000;
+    const limiter = createLoginRateLimiter({
+      windowMs: 1000,
+      maxAttempts: 5,
+      maxEntries: 3,
+      pruneIntervalMs: 500,
+      now: () => fakeNow,
+    });
+
+    limiter.check('10.0.0.1');
+    limiter.check('10.0.0.2');
+    limiter.check('10.0.0.3');
+    expect(limiter.size()).toBe(3);
+
+    limiter.check('10.0.0.4');
+    expect(limiter.size()).toBe(3);
+
+    fakeNow += 1500;
+    limiter.check('10.0.0.5');
+    expect(limiter.size()).toBe(1);
+
     db.close();
   });
 
   it('6. Server startup refuses placeholder, weak, or missing secrets', () => {
-    // Unit check against .env.example placeholder values
     const placeholderCheck = validateStartupSecrets({
       ADMIN_PASSWORD: 'change-me-to-a-strong-password',
       SESSION_SECRET: 'replace-with-a-long-random-hex-secret',
@@ -382,7 +376,6 @@ describe('ShelfScale Backend Security, Concurrency & Data-Safety Integration Tes
     });
     expect(strongCheck.ok).toBe(true);
 
-    // Spawn the real server entrypoint with placeholder secrets and verify non-zero exit
     const tsxBin = path.resolve(process.cwd(), 'node_modules/.bin/tsx');
     const serverEntry = path.resolve(process.cwd(), 'server/index.ts');
     const proc = spawnSync(tsxBin, [serverEntry], {
@@ -406,315 +399,109 @@ describe('ShelfScale Backend Security, Concurrency & Data-Safety Integration Tes
     const app = createApp(db, { distDir: path.join(tmpDir, 'no-dist') });
     const agent = await loginAgent(app);
 
-    const initLib = await agent.get('/api/library').expect(200);
-    let rev = initLib.body.layoutRevision as number;
+    const bookA = (
+      await agent
+        .post('/api/admin/books')
+        .send({ title: 'Book A', color: '#3A4E8C', height: 20, width: 3, depth: 14 })
+        .expect(201)
+    ).body.book.id as string;
 
-    const bookARes = await agent
-      .post('/api/admin/books')
-      .send({
-        title: 'Book A',
-        color: '#3A4E8C',
-        height: 20,
-        width: 3,
-        depth: 14,
-        baseRevision: rev,
-      })
-      .expect(201);
-    const bookA = bookARes.body.book.id as string;
-    rev = bookARes.body.layoutRevision as number;
+    const bookB = (
+      await agent
+        .post('/api/admin/books')
+        .send({ title: 'Book B', color: '#8C3A4E', height: 20, width: 3, depth: 14 })
+        .expect(201)
+    ).body.book.id as string;
 
-    const bookBRes = await agent
-      .post('/api/admin/books')
-      .send({
-        title: 'Book B',
-        color: '#8C3A4E',
-        height: 20,
-        width: 3,
-        depth: 14,
-        baseRevision: rev,
-      })
-      .expect(201);
-    const bookB = bookBRes.body.book.id as string;
-    rev = bookBRes.body.layoutRevision as number;
-
-    // Place Book A validly on wall-shelf at (0, 0) horizontal (20x3)
-    const placeA = await agent
+    await agent
       .put(`/api/admin/books/${bookA}/placement`)
       .send({
-        baseRevision: rev,
-        placement: {
-          bookId: bookA,
-          shelfId: 'wall-shelf',
-          x: 0,
-          y: 0,
-          orientation: 'horizontal',
-        },
+        placement: { shelfId: 'wall-shelf', x: 0, y: 0, orientation: 'horizontal' },
       })
       .expect(200);
-    rev = placeA.body.layoutRevision as number;
 
-    // 1. Out of bounds (negative x and exceeding shelf width 45cm) -> 400
+    // 1. Out of bounds
     await agent
       .put(`/api/admin/books/${bookB}/placement`)
-      .send({
-        baseRevision: rev,
-        placement: {
-          bookId: bookB,
-          shelfId: 'wall-shelf',
-          x: -2,
-          y: 0,
-          orientation: 'vertical',
-        },
-      })
+      .send({ placement: { shelfId: 'wall-shelf', x: -2, y: 0, orientation: 'vertical' } })
       .expect(400);
 
     await agent
       .put(`/api/admin/books/${bookB}/placement`)
-      .send({
-        baseRevision: rev,
-        placement: {
-          bookId: bookB,
-          shelfId: 'wall-shelf',
-          x: 44,
-          y: 0,
-          orientation: 'vertical',
-        },
-      })
+      .send({ placement: { shelfId: 'wall-shelf', x: 44, y: 0, orientation: 'vertical' } })
       .expect(400);
 
-    // 2. Overlap with Book A ([0, 20] x [0, 3]) -> 400
+    // 2. Overlap with Book A
     await agent
       .put(`/api/admin/books/${bookB}/placement`)
-      .send({
-        baseRevision: rev,
-        placement: {
-          bookId: bookB,
-          shelfId: 'wall-shelf',
-          x: 5,
-          y: 0,
-          orientation: 'vertical',
-        },
-      })
+      .send({ placement: { shelfId: 'wall-shelf', x: 5, y: 0, orientation: 'vertical' } })
       .expect(400);
 
-    // 3. L-cutout intersection on Niche A (tallWidth=17, lowHeight=17.8; vertical 20cm tall at x=16 enters cutout) -> 400
+    // 3. L-cutout intersection on Niche A
     await agent
       .put(`/api/admin/books/${bookB}/placement`)
-      .send({
-        baseRevision: rev,
-        placement: {
-          bookId: bookB,
-          shelfId: 'niche-a',
-          x: 16,
-          y: 0,
-          orientation: 'vertical',
-        },
-      })
+      .send({ placement: { shelfId: 'niche-a', x: 16, y: 0, orientation: 'vertical' } })
       .expect(400);
 
-    // 4. Floating book in mid-air (y=10 with no support below) -> 400
+    // 4. Floating book in mid-air
     await agent
       .put(`/api/admin/books/${bookB}/placement`)
-      .send({
-        baseRevision: rev,
-        placement: {
-          bookId: bookB,
-          shelfId: 'wall-shelf',
-          x: 25,
-          y: 10,
-          orientation: 'vertical',
-        },
-      })
+      .send({ placement: { shelfId: 'wall-shelf', x: 25, y: 10, orientation: 'vertical' } })
       .expect(400);
 
-    // 5. Center-of-mass tipping edge-sliver stack (20cm wide at x=19.55 on Book A [0, 20]) -> 400
+    // 5. Center-of-mass tipping edge-sliver stack
     await agent
       .put(`/api/admin/books/${bookB}/placement`)
-      .send({
-        baseRevision: rev,
-        placement: {
-          bookId: bookB,
-          shelfId: 'wall-shelf',
-          x: 19.55,
-          y: 3,
-          orientation: 'horizontal',
-        },
-      })
+      .send({ placement: { shelfId: 'wall-shelf', x: 19.55, y: 3, orientation: 'horizontal' } })
       .expect(400);
 
-    // 6. Valid centered stack on top of Book A -> 200
+    // 6. Valid centered stack on top of Book A
     await agent
       .put(`/api/admin/books/${bookB}/placement`)
-      .send({
-        baseRevision: rev,
-        placement: {
-          bookId: bookB,
-          shelfId: 'wall-shelf',
-          x: 0,
-          y: 3,
-          orientation: 'horizontal',
-        },
-      })
+      .send({ placement: { shelfId: 'wall-shelf', x: 0, y: 3, orientation: 'horizontal' } })
       .expect(200);
 
     db.close();
   });
 
-  it('8. Decouples layoutRevision from reader metadata updates so notes/status never trigger 409 on layout save', async () => {
+  it('8. Uses stateless HMAC httpOnly cookie auth without revoked_tokens table and clears cookie on logout', async () => {
     const db = initDatabase({ dbPath, skipCwdMigration: true });
     const app = createApp(db, { distDir: path.join(tmpDir, 'no-dist') });
+
+    // Verify simplified SQLite schema has no revoked_tokens, library_meta, or books.deleted_at
+    const tables = (
+      db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as { name: string }[]
+    ).map((t) => t.name);
+    expect(tables).not.toContain('revoked_tokens');
+    expect(tables).not.toContain('library_meta');
+    const bookCols = (
+      db.prepare('PRAGMA table_info(books)').all() as { name: string }[]
+    ).map((c) => c.name);
+    expect(bookCols).not.toContain('deleted_at');
+
     const agent = await loginAgent(app);
+    const meBefore = await agent.get('/api/auth/me').expect(200);
+    expect(meBefore.body.authenticated).toBe(true);
 
-    const initLib = await agent.get('/api/library').expect(200);
-    const initialMetaRev = initLib.body.metadataRevision as number;
-
-    const created = await agent
-      .post('/api/admin/books')
-      .send({
-        title: 'Concurrent Metadata Book',
-        color: '#2D6A74',
-        height: 21,
-        width: 2.5,
-        depth: 14,
-        baseRevision: initLib.body.layoutRevision,
-      })
-      .expect(201);
-    const bookId = created.body.book.id as string;
-    const adminLayoutRev = created.body.layoutRevision as number;
-
-    // Reader updates status, dates, loan, and adds a note from mobile
-    const readingRes = await agent
-      .patch(`/api/books/${bookId}/reading`)
-      .send({ reading_status: 'reading', started_at: '2026-12-10' })
-      .expect(200);
-    expect(readingRes.body.layoutRevision).toBe(adminLayoutRev);
-    expect(readingRes.body.metadataRevision).toBe(initialMetaRev + 1);
-
-    const loanRes = await agent
-      .patch(`/api/books/${bookId}/loan`)
-      .send({ loaned_to: 'Ivan', loaned_at: '2026-12-12' })
-      .expect(200);
-    expect(loanRes.body.layoutRevision).toBe(adminLayoutRev);
-    expect(loanRes.body.metadataRevision).toBe(initialMetaRev + 2);
-
-    const noteRes = await agent
-      .post(`/api/books/${bookId}/notes`)
-      .send({ type: 'quote', content: 'Mobile note added during admin drag session' })
-      .expect(201);
-    expect(noteRes.body.layoutRevision).toBe(adminLayoutRev);
-    expect(noteRes.body.metadataRevision).toBe(initialMetaRev + 3);
-
-    // Admin saves a placement using the original adminLayoutRev -> MUST succeed (200, NOT 409)
-    const placeRes = await agent
-      .put(`/api/admin/books/${bookId}/placement`)
-      .send({
-        baseRevision: adminLayoutRev,
-        placement: {
-          bookId,
-          shelfId: 'wall-shelf',
-          x: 2,
-          y: 0,
-          orientation: 'vertical',
-        },
-      })
-      .expect(200);
-    expect(placeRes.body.layoutRevision).toBe(adminLayoutRev + 1);
-
-    // Stale admin layout write using adminLayoutRev STILL fails with 409 Conflict
-    await agent
-      .put(`/api/admin/books/${bookId}/placement`)
-      .send({
-        baseRevision: adminLayoutRev,
-        placement: {
-          bookId,
-          shelfId: 'wall-shelf',
-          x: 6,
-          y: 0,
-          orientation: 'vertical',
-        },
-      })
-      .expect(409);
-
-    db.close();
-  });
-
-  it('9. Persists revoked session tokens across server/DB restarts and prunes/bounds rate limiter memory', async () => {
-    // Part A: Persisted revoked tokens survive closing DB and creating a brand-new server instance
-    const db1 = initDatabase({ dbPath, skipCwdMigration: true });
-    const app1 = createApp(db1, { distDir: path.join(tmpDir, 'no-dist') });
-
-    const loginRes = await request(app1)
-      .post('/api/auth/login')
-      .send({ password: TEST_ADMIN_PASSWORD })
-      .expect(200);
-    const setCookieHeader = loginRes.headers['set-cookie'];
-    const rawCookie = Array.isArray(setCookieHeader) ? setCookieHeader[0] : String(setCookieHeader);
-    const sessionCookie = rawCookie.split(';')[0];
-
-    // Cookie works before logout
-    const beforeLogout = await request(app1)
-      .get('/api/auth/me')
-      .set('Cookie', sessionCookie)
-      .expect(200);
-    expect(beforeLogout.body.authenticated).toBe(true);
-
-    // Logout revokes the token in SQLite
-    await request(app1)
+    // Logout clears cookie cleanly
+    const logoutRes = await agent
       .post('/api/auth/logout')
-      .set('Cookie', sessionCookie)
       .set('X-Requested-With', 'ShelfScale')
       .expect(200);
+    expect(logoutRes.body.authenticated).toBe(false);
 
-    // Close DB and open a completely fresh DB handle + Express instance (simulating container restart)
-    db1.close();
-    const db2 = initDatabase({ dbPath, skipCwdMigration: true });
-    const app2 = createApp(db2, { distDir: path.join(tmpDir, 'no-dist') });
+    const meAfter = await agent.get('/api/auth/me').expect(200);
+    expect(meAfter.body.authenticated).toBe(false);
 
-    const afterRestart = await request(app2)
-      .get('/api/auth/me')
-      .set('Cookie', sessionCookie)
-      .expect(200);
-    expect(afterRestart.body.authenticated).toBe(false);
-
-    // Admin endpoint rejects the revoked token after restart
-    await request(app2)
-      .get('/api/admin/trash')
-      .set('Cookie', sessionCookie)
-      .expect(401);
-
-    db2.close();
-
-    // Part B: Rate limiter prunes expired IPs and enforces maxEntries bound
-    let fakeNow = 1_000_000;
-    const limiter = createLoginRateLimiter({
-      windowMs: 1000,
-      maxAttempts: 5,
-      maxEntries: 3,
-      pruneIntervalMs: 500,
-      now: () => fakeNow,
-    });
-
-    limiter.check('10.0.0.1');
-    limiter.check('10.0.0.2');
-    limiter.check('10.0.0.3');
-    expect(limiter.size()).toBe(3);
-
-    // Adding a 4th active IP evicts the oldest so size never exceeds maxEntries (3)
-    limiter.check('10.0.0.4');
-    expect(limiter.size()).toBe(3);
-
-    // Advance past windowMs: periodic prune clears all expired entries before inserting new IP
-    fakeNow += 1500;
-    limiter.check('10.0.0.5');
-    expect(limiter.size()).toBe(1);
+    db.close();
   });
 
-  it('10. Enforces logout CSRF, strict CSP header, tiered JSON body limits, and strict ISO date validation', async () => {
+  it('9. Enforces logout CSRF, strict CSP header, tiered JSON body limits, and strict ISO date validation', async () => {
     const db = initDatabase({ dbPath, skipCwdMigration: true });
     const app = createApp(db, { distDir: path.join(tmpDir, 'no-dist') });
     const agent = await loginAgent(app);
 
-    // 1. Strict CSP header present on responses
+    // 1. Strict CSP header
     const healthRes = await request(app).get('/api/health').expect(200);
     expect(healthRes.headers['content-security-policy']).toBe(CONTENT_SECURITY_POLICY);
     expect(healthRes.headers['content-security-policy']).toContain("default-src 'self'");
@@ -722,30 +509,21 @@ describe('ShelfScale Backend Security, Concurrency & Data-Safety Integration Tes
     expect(healthRes.headers['content-security-policy']).not.toContain('fonts.googleapis.com');
 
     // 2. Logout CSRF protection
-    await agent
-      .post('/api/auth/logout')
-      .set('Origin', 'https://evil.example')
-      .expect(403);
+    await agent.post('/api/auth/logout').set('Origin', 'https://evil.example').expect(403);
     await agent
       .post('/api/auth/logout')
       .set('Referer', 'https://evil.example/attack')
       .expect(403);
-    await agent
-      .post('/api/auth/logout')
-      .set('Sec-Fetch-Site', 'cross-site')
-      .expect(403);
-    // Missing Origin, Referer, and custom header -> 403
+    await agent.post('/api/auth/logout').set('Sec-Fetch-Site', 'cross-site').expect(403);
     await agent.post('/api/auth/logout').expect(403);
 
-    // Session is still authenticated because all forged logout requests were blocked
     const stillAuthed = await agent.get('/api/auth/me').expect(200);
     expect(stillAuthed.body.authenticated).toBe(true);
 
     // 3. Global 100kb JSON limit vs 5mb /api/admin/import limit
     const initLib = await agent.get('/api/library').expect(200);
-    let rev = initLib.body.layoutRevision as number;
 
-    const oversizedForGlobal = 'x'.repeat(120 * 1024); // > 100kb
+    const oversizedForGlobal = 'x'.repeat(120 * 1024);
     await agent
       .post('/api/admin/books')
       .send({
@@ -754,11 +532,9 @@ describe('ShelfScale Backend Security, Concurrency & Data-Safety Integration Tes
         height: 20,
         width: 2,
         depth: 14,
-        baseRevision: rev,
       })
       .expect(413);
 
-    // >100kb payload succeeds on POST /api/admin/import (within 5mb limit)
     const manyBooks = Array.from({ length: 650 }, (_, i) => ({
       id: `bulk-book-${i}`,
       title: `Imported Volume Number ${i} — ${'A'.repeat(120)}`,
@@ -768,7 +544,6 @@ describe('ShelfScale Backend Security, Concurrency & Data-Safety Integration Tes
       depth: 14,
     }));
     const importPayload = {
-      baseRevision: rev,
       backup: {
         version: 2,
         shelves: initLib.body.shelves,
@@ -780,15 +555,14 @@ describe('ShelfScale Backend Security, Concurrency & Data-Safety Integration Tes
     expect(Buffer.byteLength(JSON.stringify(importPayload), 'utf8')).toBeGreaterThan(100 * 1024);
     const importRes = await agent.post('/api/admin/import').send(importPayload).expect(200);
     expect(importRes.body.booksCount).toBe(650);
-    rev = importRes.body.library.layoutRevision as number;
 
     // 4. Strict ISO date validation
     expect(normalizeOptionalDate('2026-12-17')).toBe('2026-12-17');
-    expect(normalizeOptionalDate('2024-02-29')).toBe('2024-02-29'); // leap year
-    expect(normalizeOptionalDate('2026-02-29')).toBeNull(); // non-leap year
+    expect(normalizeOptionalDate('2024-02-29')).toBe('2024-02-29');
+    expect(normalizeOptionalDate('2026-02-29')).toBeNull();
     expect(normalizeOptionalDate('2026-02-30')).toBeNull();
     expect(normalizeOptionalDate('2026-13-01')).toBeNull();
-    expect(normalizeOptionalDate('arbitrary-string-truncated-previously')).toBeNull();
+    expect(normalizeOptionalDate('arbitrary-string')).toBeNull();
 
     const targetBookId = 'bulk-book-0';
     await agent
@@ -811,74 +585,79 @@ describe('ShelfScale Backend Security, Concurrency & Data-Safety Integration Tes
     expect(validReading.body.started_at).toBe('2024-02-29');
     expect(validReading.body.finished_at).toBe('2026-12-17');
 
-    // Legitimate logout with X-Requested-With header succeeds
-    await agent
-      .post('/api/auth/logout')
-      .set('X-Requested-With', 'ShelfScale')
-      .expect(200);
-
     db.close();
   });
 
-  it('11. Admin Trash workflow lists soft-deleted books with notes count, supports restore and permanent purge', async () => {
-    const db = initDatabase({ dbPath, skipCwdMigration: true });
-    const app = createApp(db, { distDir: path.join(tmpDir, 'no-dist') });
-    const agent = await loginAgent(app);
+  it('10. Migrates legacy SQLite database cleanly while preserving all books, shelves, placements, and notes', () => {
+    // Construct a legacy database with deleted_at, revoked_tokens, and library_meta
+    const legacy = new Database(dbPath);
+    legacy.pragma('foreign_keys = ON');
+    legacy.exec(`
+      CREATE TABLE library_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      INSERT INTO library_meta VALUES ('revision', '9'), ('layout_revision', '9'), ('metadata_revision', '4');
+      CREATE TABLE revoked_tokens (jti TEXT PRIMARY KEY, expires_at INTEGER NOT NULL);
+      CREATE INDEX idx_revoked_tokens_expires_at ON revoked_tokens(expires_at);
+      INSERT INTO revoked_tokens VALUES ('old-jti', 9999999999999);
+      CREATE TABLE shelves (
+        id TEXT PRIMARY KEY, name TEXT NOT NULL, subtitle TEXT,
+        type TEXT NOT NULL CHECK(type IN ('rect', 'l-shape')),
+        width REAL, height REAL, tall_side TEXT CHECK(tall_side IN ('left', 'right')),
+        total_width REAL, tall_width REAL, tall_height REAL, low_height REAL,
+        depth REAL NOT NULL, sort_order INTEGER NOT NULL DEFAULT 0
+      );
+      INSERT INTO shelves VALUES ('wall-shelf', 'Wall Shelf', 'Rectangular', 'rect', 45, 25, NULL, NULL, NULL, NULL, NULL, 20, 0);
+      CREATE TABLE books (
+        id TEXT PRIMARY KEY, title TEXT NOT NULL, color TEXT NOT NULL,
+        height REAL NOT NULL, width REAL NOT NULL, depth REAL NOT NULL,
+        reading_status TEXT NOT NULL DEFAULT 'unread',
+        started_at TEXT, finished_at TEXT, loaned_to TEXT, loaned_at TEXT,
+        created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+        deleted_at TEXT DEFAULT NULL
+      );
+      CREATE INDEX idx_books_deleted_at ON books(deleted_at);
+      INSERT INTO books VALUES ('b1', 'Preserved Book', '#3A4E8C', 21, 2.5, 14, 'reading', '2026-01-01', NULL, NULL, NULL, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', NULL);
+      INSERT INTO books VALUES ('b2', 'Old Soft Deleted', '#8C3A4E', 21, 2.5, 14, 'unread', NULL, NULL, NULL, NULL, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', '2026-02-01T00:00:00Z');
+      CREATE TABLE placements (
+        book_id TEXT PRIMARY KEY REFERENCES books(id) ON DELETE CASCADE,
+        shelf_id TEXT NOT NULL REFERENCES shelves(id) ON DELETE CASCADE,
+        x REAL NOT NULL, y REAL NOT NULL, rotated INTEGER NOT NULL DEFAULT 0
+      );
+      INSERT INTO placements VALUES ('b1', 'wall-shelf', 2, 0, 0);
+      CREATE TABLE notes (
+        id TEXT PRIMARY KEY, book_id TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+        type TEXT NOT NULL DEFAULT 'note', content TEXT NOT NULL, page_number TEXT,
+        created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+      );
+      INSERT INTO notes VALUES ('n1', 'b1', 'quote', 'Keep this note!', '10', '2026-01-02T00:00:00Z', '2026-01-02T00:00:00Z');
+    `);
+    legacy.close();
 
-    const initLib = await agent.get('/api/library').expect(200);
-    let rev = initLib.body.layoutRevision as number;
+    // Open with initDatabase -> migrates cleanly
+    const migrated = initDatabase({ dbPath, skipCwdMigration: true });
 
-    const b1 = await agent
-      .post('/api/admin/books')
-      .send({ title: 'Trash Restore Me', color: '#3A4E8C', height: 21, width: 2.5, depth: 14, baseRevision: rev })
-      .expect(201);
-    rev = b1.body.layoutRevision;
+    const tables = (
+      migrated
+        .prepare("SELECT name FROM sqlite_master WHERE type='table'")
+        .all() as { name: string }[]
+    ).map((t) => t.name);
+    expect(tables).not.toContain('revoked_tokens');
+    expect(tables).not.toContain('library_meta');
 
-    const b2 = await agent
-      .post('/api/admin/books')
-      .send({ title: 'Trash Purge Me', color: '#8C3A4E', height: 21, width: 2.5, depth: 14, baseRevision: rev })
-      .expect(201);
-    rev = b2.body.layoutRevision;
+    const bookCols = (
+      migrated.prepare('PRAGMA table_info(books)').all() as { name: string }[]
+    ).map((c) => c.name);
+    expect(bookCols).not.toContain('deleted_at');
 
-    await agent
-      .post(`/api/books/${b1.body.book.id}/notes`)
-      .send({ type: 'note', content: 'Preserved note in trash' })
-      .expect(201);
+    expect(migrated.prepare('SELECT id, title FROM books').all()).toEqual([
+      { id: 'b1', title: 'Preserved Book' },
+    ]);
+    expect(migrated.prepare('SELECT book_id, shelf_id, x, y FROM placements').all()).toEqual([
+      { book_id: 'b1', shelf_id: 'wall-shelf', x: 2, y: 0 },
+    ]);
+    expect(migrated.prepare('SELECT id, content FROM notes').all()).toEqual([
+      { id: 'n1', content: 'Keep this note!' },
+    ]);
 
-    const del1 = await agent
-      .delete(`/api/admin/books/${b1.body.book.id}`)
-      .send({ baseRevision: rev })
-      .expect(200);
-    rev = del1.body.layoutRevision;
-
-    const del2 = await agent
-      .delete(`/api/admin/books/${b2.body.book.id}`)
-      .send({ baseRevision: rev })
-      .expect(200);
-    rev = del2.body.layoutRevision;
-
-    const trashRes = await agent.get('/api/admin/trash').expect(200);
-    expect(trashRes.body.books).toHaveLength(2);
-    const trashB1 = trashRes.body.books.find((b: { id: string }) => b.id === b1.body.book.id);
-    expect(trashB1.notes_count).toBe(1);
-
-    // Restore b1
-    const restored = await agent
-      .post(`/api/admin/books/${b1.body.book.id}/restore`)
-      .send({ baseRevision: rev })
-      .expect(200);
-    rev = restored.body.layoutRevision;
-    expect(restored.body.notes).toHaveLength(1);
-
-    // Permanently purge b2
-    await agent
-      .delete(`/api/admin/books/${b2.body.book.id}?permanent=true`)
-      .send({ baseRevision: rev })
-      .expect(200);
-
-    const trashAfter = await agent.get('/api/admin/trash').expect(200);
-    expect(trashAfter.body.books).toHaveLength(0);
-
-    db.close();
+    migrated.close();
   });
 });

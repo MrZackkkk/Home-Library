@@ -1,42 +1,37 @@
-import React, { useState } from 'react';
+import React from 'react';
 import {
-  HandHeart,
   LayoutGrid,
   List,
-  Lock,
   MessageSquareText,
+  Ruler,
   Search,
   X,
 } from 'lucide-react';
-import { ApiError, loginAdmin } from '../api/client';
-import type { StatusFilter } from '../hooks/useReaderLibrary';
-import type { Shelf } from '../types';
+import type { StatusFilter } from '../hooks/useLibraryWorkspace';
+import { StatusMarkerGlyph } from './StatusMarkerGlyph';
 
-export type ReaderView = 'shelves' | 'list';
+export type WorkspaceView = 'shelves' | 'list';
 
 interface ReaderFilterBarProps {
-  view: ReaderView;
-  onChangeView: (view: ReaderView) => void;
+  view: WorkspaceView;
+  onChangeView: (view: WorkspaceView) => void;
   searchQuery: string;
   onSearchChange: (q: string) => void;
   statusFilter: StatusFilter;
   onStatusChange: (status: StatusFilter) => void;
-  shelfFilter: string;
-  onShelfChange: (shelfId: string) => void;
   onlyHasNotes: boolean;
   onToggleHasNotes: () => void;
   onlyLoaned: boolean;
   onToggleLoaned: () => void;
   hasActiveFilters: boolean;
   onClearAll: () => void;
-  shelves: Shelf[];
-  unplacedCount: number;
+  showMeasurements: boolean;
+  onToggleMeasurements: () => void;
   filteredCount: number;
   readingCount: number;
   finishedCount: number;
   loanedCount: number;
   privateFieldsHidden: boolean;
-  onUnlocked: () => void;
 }
 
 export const ReaderFilterBar: React.FC<ReaderFilterBarProps> = ({
@@ -46,93 +41,31 @@ export const ReaderFilterBar: React.FC<ReaderFilterBarProps> = ({
   onSearchChange,
   statusFilter,
   onStatusChange,
-  shelfFilter,
-  onShelfChange,
   onlyHasNotes,
   onToggleHasNotes,
   onlyLoaned,
   onToggleLoaned,
   hasActiveFilters,
   onClearAll,
-  shelves,
-  unplacedCount,
+  showMeasurements,
+  onToggleMeasurements,
   filteredCount,
   readingCount,
   finishedCount,
   loanedCount,
   privateFieldsHidden,
-  onUnlocked,
 }) => {
-  const [showUnlock, setShowUnlock] = useState(false);
-  const [password, setPassword] = useState('');
-  const [unlockError, setUnlockError] = useState<string | null>(null);
-  const [unlocking, setUnlocking] = useState(false);
-
-  const handleUnlock = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!password) return;
-    setUnlocking(true);
-    setUnlockError(null);
-    try {
-      await loginAdmin(password);
-      setPassword('');
-      setShowUnlock(false);
-      onUnlocked();
-    } catch (err) {
-      setUnlockError(err instanceof ApiError ? err.message : 'Invalid password');
-    } finally {
-      setUnlocking(false);
-    }
-  };
-
   return (
     <section className="reader-controls" aria-label="Search and filter books">
-      {privateFieldsHidden && (
-        <div className="reader-privacy-banner">
-          <div className="reader-privacy-banner__row">
-            <span className="reader-privacy-banner__msg">
-              <Lock size={13} />
-              <span>Private notes, borrower names, and edits are locked.</span>
-            </span>
-            <button
-              type="button"
-              className="btn btn--secondary btn--xs"
-              onClick={() => setShowUnlock((v) => !v)}
-            >
-              {showUnlock ? 'Close' : 'Sign In'}
-            </button>
-          </div>
-          {showUnlock && (
-            <form onSubmit={handleUnlock} className="drawer-lock-form">
-              <input
-                type="password"
-                placeholder="Enter password to view & edit notes/loans"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                autoComplete="current-password"
-                autoFocus
-              />
-              <button
-                type="submit"
-                className="btn btn--primary btn--sm"
-                disabled={unlocking || !password}
-              >
-                {unlocking ? 'Signing in…' : 'Unlock'}
-              </button>
-            </form>
-          )}
-          {unlockError && <p className="form-error">{unlockError}</p>}
-        </div>
-      )}
-
-      <div className="reader-search-row">
+      <div className="reader-toolbar">
+        {/* Search Input */}
         <div className="reader-search-box">
-          <Search size={15} className="reader-search-box__icon" />
+          <Search size={14} className="reader-search-box__icon" />
           <input
             type="search"
             placeholder={
               privateFieldsHidden
-                ? 'Search book titles…'
+                ? 'Search books…'
                 : 'Search titles, quotes, or notes…'
             }
             value={searchQuery}
@@ -142,139 +75,137 @@ export const ReaderFilterBar: React.FC<ReaderFilterBarProps> = ({
           {searchQuery && (
             <button
               type="button"
-              className="icon-btn"
+              className="icon-btn icon-btn--xs"
               onClick={() => onSearchChange('')}
               aria-label="Clear search"
             >
-              <X size={14} />
+              <X size={13} />
             </button>
           )}
         </div>
 
-        <div className="reader-view-tabs" role="tablist">
+        {/* Reading-Status Filter Pills (doubling as built-in legend) */}
+        <div className="filter-chips-scroll reader-status-pills" aria-label="Filter by reading status">
           <button
             type="button"
-            role="tab"
-            aria-selected={view === 'shelves'}
-            className={`reader-view-tab ${view === 'shelves' ? 'active' : ''}`}
-            onClick={() => onChangeView('shelves')}
+            className={`filter-chip ${statusFilter === 'all' ? 'active' : ''}`}
+            aria-pressed={statusFilter === 'all'}
+            onClick={() => onStatusChange('all')}
           >
-            <LayoutGrid size={14} />
-            <span>Shelves</span>
+            All
           </button>
+
           <button
             type="button"
-            role="tab"
-            aria-selected={view === 'list'}
-            className={`reader-view-tab ${view === 'list' ? 'active' : ''}`}
-            onClick={() => onChangeView('list')}
+            className={`filter-chip filter-chip--reading ${
+              statusFilter === 'reading' ? 'active' : ''
+            }`}
+            aria-pressed={statusFilter === 'reading'}
+            onClick={() => onStatusChange('reading')}
           >
-            <List size={14} />
-            <span>Books</span>
-            <span className="tab-count mono">{filteredCount}</span>
+            <StatusMarkerGlyph kind="reading" size={11} />
+            <span>Reading{readingCount ? ` (${readingCount})` : ''}</span>
           </button>
+
+          <button
+            type="button"
+            className={`filter-chip filter-chip--finished ${
+              statusFilter === 'finished' ? 'active' : ''
+            }`}
+            aria-pressed={statusFilter === 'finished'}
+            onClick={() => onStatusChange('finished')}
+          >
+            <StatusMarkerGlyph kind="finished" size={11} />
+            <span>Finished{finishedCount ? ` (${finishedCount})` : ''}</span>
+          </button>
+
+          <button
+            type="button"
+            className={`filter-chip ${statusFilter === 'unread' ? 'active' : ''}`}
+            aria-pressed={statusFilter === 'unread'}
+            onClick={() => onStatusChange('unread')}
+          >
+            Unread
+          </button>
+
+          {!privateFieldsHidden && (
+            <>
+              <span className="filter-chip-divider" aria-hidden="true" />
+
+              <button
+                type="button"
+                className={`filter-chip ${onlyHasNotes ? 'active filter-chip--accent' : ''}`}
+                aria-pressed={onlyHasNotes}
+                onClick={onToggleHasNotes}
+              >
+                <MessageSquareText size={12} />
+                <span>Notes</span>
+              </button>
+
+              <button
+                type="button"
+                className={`filter-chip ${onlyLoaned ? 'active filter-chip--warn' : ''}`}
+                aria-pressed={onlyLoaned}
+                onClick={onToggleLoaned}
+              >
+                <StatusMarkerGlyph kind="loaned" size={11} />
+                <span>Loaned{loanedCount ? ` (${loanedCount})` : ''}</span>
+              </button>
+            </>
+          )}
+
+          {hasActiveFilters && (
+            <button
+              type="button"
+              className="filter-chip filter-chip--clear"
+              onClick={onClearAll}
+              title="Clear active filters"
+            >
+              <X size={11} />
+              <span>Reset</span>
+            </button>
+          )}
         </div>
-      </div>
 
-      {/* Filter Chips Row 1: Reading Status & Special Filters */}
-      <div className="filter-chips-scroll">
-        {(
-          [
-            { value: 'all', label: 'All' },
-            {
-              value: 'reading',
-              label: `Reading${readingCount ? ` (${readingCount})` : ''}`,
-            },
-            {
-              value: 'finished',
-              label: `Finished${finishedCount ? ` (${finishedCount})` : ''}`,
-            },
-            { value: 'unread', label: 'Unread' },
-          ] as { value: StatusFilter; label: string }[]
-        ).map((chip) => (
-          <button
-            key={chip.value}
-            type="button"
-            className={`filter-chip ${statusFilter === chip.value ? 'active' : ''}`}
-            onClick={() => onStatusChange(chip.value)}
-          >
-            {chip.label}
-          </button>
-        ))}
-
-        {!privateFieldsHidden && (
-          <>
-            <span className="filter-chip-divider" aria-hidden="true" />
-
+        {/* Right Controls: Measurements Toggle + View Switcher */}
+        <div className="reader-toolbar__right">
+          {view === 'shelves' && (
             <button
               type="button"
-              className={`filter-chip ${onlyHasNotes ? 'active filter-chip--accent' : ''}`}
-              onClick={onToggleHasNotes}
+              className={`measurements-toggle ${showMeasurements ? 'active' : ''}`}
+              aria-pressed={showMeasurements}
+              onClick={onToggleMeasurements}
+              title="Toggle centimeter rulers, gridlines, zoom, and clearance metrics"
             >
-              <MessageSquareText size={12} />
-              <span>Has Notes</span>
+              <Ruler size={13} />
+              <span>Measurements</span>
             </button>
+          )}
 
+          <div className="reader-view-tabs" role="tablist" aria-label="Library view">
             <button
               type="button"
-              className={`filter-chip ${onlyLoaned ? 'active filter-chip--warn' : ''}`}
-              onClick={onToggleLoaned}
+              role="tab"
+              aria-selected={view === 'shelves'}
+              className={`reader-view-tab ${view === 'shelves' ? 'active' : ''}`}
+              onClick={() => onChangeView('shelves')}
             >
-              <HandHeart size={12} />
-              <span>Loaned Out{loanedCount ? ` (${loanedCount})` : ''}</span>
+              <LayoutGrid size={13} />
+              <span>Shelves</span>
             </button>
-          </>
-        )}
-      </div>
-
-      {/* Filter Chips Row 2: Shelves */}
-      <div className="filter-chips-scroll">
-        <button
-          type="button"
-          className={`filter-chip filter-chip--subtle ${
-            shelfFilter === 'all' ? 'active' : ''
-          }`}
-          onClick={() => onShelfChange('all')}
-        >
-          All Shelves
-        </button>
-        {shelves.map((shelf) => (
-          <button
-            key={shelf.id}
-            type="button"
-            className={`filter-chip filter-chip--subtle ${
-              shelfFilter === shelf.id ? 'active' : ''
-            }`}
-            onClick={() => onShelfChange(shelf.id)}
-          >
-            {shelf.name}
-          </button>
-        ))}
-        {unplacedCount > 0 && (
-          <button
-            type="button"
-            className={`filter-chip filter-chip--subtle ${
-              shelfFilter === 'unplaced' ? 'active' : ''
-            }`}
-            onClick={() => {
-              onShelfChange('unplaced');
-              onChangeView('list');
-            }}
-          >
-            Unplaced ({unplacedCount})
-          </button>
-        )}
-
-        {hasActiveFilters && (
-          <button
-            type="button"
-            className="filter-chip filter-chip--clear"
-            onClick={onClearAll}
-          >
-            <X size={11} />
-            <span>Reset</span>
-          </button>
-        )}
+            <button
+              type="button"
+              role="tab"
+              aria-selected={view === 'list'}
+              className={`reader-view-tab ${view === 'list' ? 'active' : ''}`}
+              onClick={() => onChangeView('list')}
+            >
+              <List size={13} />
+              <span>Books</span>
+              <span className="tab-count mono">{filteredCount}</span>
+            </button>
+          </div>
+        </div>
       </div>
 
       {searchQuery.trim() && view === 'shelves' && (

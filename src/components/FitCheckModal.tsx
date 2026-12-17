@@ -1,12 +1,14 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
   Ruler,
+  Search,
   X,
   XCircle,
 } from 'lucide-react';
 import { evaluateBookstoreFit, formatCm } from '../engine/physics';
+import { BOOK_LIMITS } from '../shared/validation';
 import type { Book, Placement, Shelf } from '../types';
 
 interface FitCheckModalProps {
@@ -23,6 +25,68 @@ const BOOK_SIZE_PRESETS = [
   { label: 'Large Folio', height: '27.0', width: '3.2', depth: '22.5' },
 ];
 
+interface CheckedDims {
+  height: number;
+  width: number;
+  depth: number;
+}
+
+function parseStrictNumber(raw: string): number {
+  const trimmed = raw.trim();
+  if (!trimmed) return Number.NaN;
+  return Number(trimmed);
+}
+
+function validateFitDims(
+  heightStr: string,
+  widthStr: string,
+  depthStr: string
+): { ok: true; dims: CheckedDims } | { ok: false; error: string } {
+  const height = parseStrictNumber(heightStr);
+  const width = parseStrictNumber(widthStr);
+  const depth = parseStrictNumber(depthStr);
+
+  if (
+    !Number.isFinite(height) ||
+    height < BOOK_LIMITS.heightMinCm ||
+    height > BOOK_LIMITS.heightMaxCm
+  ) {
+    return {
+      ok: false,
+      error: `Height must be between ${BOOK_LIMITS.heightMinCm} and ${BOOK_LIMITS.heightMaxCm} cm.`,
+    };
+  }
+  if (
+    !Number.isFinite(width) ||
+    width < BOOK_LIMITS.widthMinCm ||
+    width > BOOK_LIMITS.widthMaxCm
+  ) {
+    return {
+      ok: false,
+      error: `Spine width must be between ${BOOK_LIMITS.widthMinCm} and ${BOOK_LIMITS.widthMaxCm} cm.`,
+    };
+  }
+  if (
+    !Number.isFinite(depth) ||
+    depth < BOOK_LIMITS.depthMinCm ||
+    depth > BOOK_LIMITS.depthMaxCm
+  ) {
+    return {
+      ok: false,
+      error: `Depth must be between ${BOOK_LIMITS.depthMinCm} and ${BOOK_LIMITS.depthMaxCm} cm.`,
+    };
+  }
+
+  return {
+    ok: true,
+    dims: {
+      height: Math.round(height * 100) / 100,
+      width: Math.round(width * 100) / 100,
+      depth: Math.round(depth * 100) / 100,
+    },
+  };
+}
+
 export const FitCheckModal: React.FC<FitCheckModalProps> = ({
   shelves,
   placements,
@@ -32,32 +96,47 @@ export const FitCheckModal: React.FC<FitCheckModalProps> = ({
   const [heightStr, setHeightStr] = useState('21.0');
   const [widthStr, setWidthStr] = useState('2.5');
   const [depthStr, setDepthStr] = useState('14.0');
+  const [checkedDims, setCheckedDims] = useState<CheckedDims>({
+    height: 21.0,
+    width: 2.5,
+    depth: 14.0,
+  });
+  const [formError, setFormError] = useState<string | null>(null);
 
-  const dims = useMemo(() => {
-    const height = parseFloat(heightStr);
-    const width = parseFloat(widthStr);
-    const depth = parseFloat(depthStr);
-    const valid =
-      Number.isFinite(height) &&
-      height > 0 &&
-      height <= 80 &&
-      Number.isFinite(width) &&
-      width > 0 &&
-      width <= 40 &&
-      Number.isFinite(depth) &&
-      depth > 0 &&
-      depth <= 60;
-    return { height, width, depth, valid };
-  }, [heightStr, widthStr, depthStr]);
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
 
-  const results = useMemo(() => {
-    if (!dims.valid) return [];
-    return evaluateBookstoreFit(shelves, placements, bookMap, {
-      height: dims.height,
-      width: dims.width,
-      depth: dims.depth,
-    });
-  }, [bookMap, dims, placements, shelves]);
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const res = validateFitDims(heightStr, widthStr, depthStr);
+    if (!res.ok) {
+      setFormError(res.error);
+      return;
+    }
+    setFormError(null);
+    setCheckedDims(res.dims);
+  };
+
+  const handleSelectPreset = (preset: (typeof BOOK_SIZE_PRESETS)[number]) => {
+    setHeightStr(preset.height);
+    setWidthStr(preset.width);
+    setDepthStr(preset.depth);
+    const res = validateFitDims(preset.height, preset.width, preset.depth);
+    if (res.ok) {
+      setFormError(null);
+      setCheckedDims(res.dims);
+    }
+  };
+
+  const results = useMemo(
+    () => evaluateBookstoreFit(shelves, placements, bookMap, checkedDims),
+    [bookMap, checkedDims, placements, shelves]
+  );
 
   const fittingCount = results.filter((r) => r.standing.fits || r.flat.fits).length;
 
@@ -106,65 +185,66 @@ export const FitCheckModal: React.FC<FitCheckModalProps> = ({
                 key={preset.label}
                 type="button"
                 className="fit-preset-chip"
-                onClick={() => {
-                  setHeightStr(preset.height);
-                  setWidthStr(preset.width);
-                  setDepthStr(preset.depth);
-                }}
+                onClick={() => handleSelectPreset(preset)}
               >
                 {preset.label}
               </button>
             ))}
           </div>
 
-          {/* Dimensions Inputs */}
-          <div className="form-dims-grid fit-dims-grid">
-            <label className="form-field">
-              <span>Height (cm)</span>
-              <input
-                type="number"
-                inputMode="decimal"
-                className="mono"
-                step="0.1"
-                min="1"
-                max="80"
-                value={heightStr}
-                onChange={(e) => setHeightStr(e.target.value)}
-              />
-            </label>
-            <label className="form-field">
-              <span>Spine W (cm)</span>
-              <input
-                type="number"
-                inputMode="decimal"
-                className="mono"
-                step="0.1"
-                min="0.2"
-                max="40"
-                value={widthStr}
-                onChange={(e) => setWidthStr(e.target.value)}
-              />
-            </label>
-            <label className="form-field">
-              <span>Depth (cm)</span>
-              <input
-                type="number"
-                inputMode="decimal"
-                className="mono"
-                step="0.1"
-                min="1"
-                max="60"
-                value={depthStr}
-                onChange={(e) => setDepthStr(e.target.value)}
-              />
-            </label>
-          </div>
-
-          {!dims.valid ? (
-            <div className="fit-summary fit-summary--invalid">
-              Enter valid positive dimensions in centimeters.
+          {/* String-backed Dimensions Form validated on submit against BOOK_LIMITS */}
+          <form onSubmit={handleSubmit} noValidate className="fit-form">
+            <div className="form-dims-grid fit-dims-grid">
+              <label className="form-field">
+                <span>Height (cm)</span>
+                <input
+                  type="number"
+                  inputMode="decimal"
+                  className="mono"
+                  step="0.1"
+                  min={BOOK_LIMITS.heightMinCm}
+                  max={BOOK_LIMITS.heightMaxCm}
+                  value={heightStr}
+                  onChange={(e) => setHeightStr(e.target.value)}
+                />
+              </label>
+              <label className="form-field">
+                <span>Spine W (cm)</span>
+                <input
+                  type="number"
+                  inputMode="decimal"
+                  className="mono"
+                  step="0.1"
+                  min={BOOK_LIMITS.widthMinCm}
+                  max={BOOK_LIMITS.widthMaxCm}
+                  value={widthStr}
+                  onChange={(e) => setWidthStr(e.target.value)}
+                />
+              </label>
+              <label className="form-field">
+                <span>Depth (cm)</span>
+                <input
+                  type="number"
+                  inputMode="decimal"
+                  className="mono"
+                  step="0.1"
+                  min={BOOK_LIMITS.depthMinCm}
+                  max={BOOK_LIMITS.depthMaxCm}
+                  value={depthStr}
+                  onChange={(e) => setDepthStr(e.target.value)}
+                />
+              </label>
             </div>
-          ) : (
+
+            {formError && <p className="form-error">{formError}</p>}
+
+            <button type="submit" className="btn btn--primary btn--sm fit-submit-btn">
+              <Search size={13} />
+              <span>Check Fit</span>
+            </button>
+          </form>
+
+          {!formError && (
             <>
               <div
                 className={`fit-summary ${
@@ -175,8 +255,10 @@ export const FitCheckModal: React.FC<FitCheckModalProps> = ({
                   <>
                     <CheckCircle2 size={15} />
                     <span>
-                      Fits on <strong>{fittingCount}</strong> of {results.length}{' '}
-                      {results.length === 1 ? 'shelf' : 'shelves'} with your current layout.
+                      {formatCm(checkedDims.height)} × {formatCm(checkedDims.width)} ×{' '}
+                      {formatCm(checkedDims.depth)} cm fits on{' '}
+                      <strong>{fittingCount}</strong> of {results.length}{' '}
+                      {results.length === 1 ? 'shelf' : 'shelves'}.
                     </span>
                   </>
                 ) : (
@@ -230,7 +312,6 @@ export const FitCheckModal: React.FC<FitCheckModalProps> = ({
                       </div>
 
                       <div className="fit-result-rows">
-                        {/* Standing Row */}
                         <div className="fit-result-row">
                           <span className="fit-result-row__label">Standing</span>
                           {res.standing.fits ? (
@@ -253,7 +334,6 @@ export const FitCheckModal: React.FC<FitCheckModalProps> = ({
                           )}
                         </div>
 
-                        {/* Lying Flat Row */}
                         <div className="fit-result-row">
                           <span className="fit-result-row__label">Lying Flat</span>
                           {res.flat.fits ? (
@@ -272,7 +352,6 @@ export const FitCheckModal: React.FC<FitCheckModalProps> = ({
                           )}
                         </div>
 
-                        {/* Depth Row */}
                         <div className="fit-result-row">
                           <span className="fit-result-row__label">Depth</span>
                           {res.depthOk ? (

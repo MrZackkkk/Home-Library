@@ -1,5 +1,4 @@
 import crypto from 'node:crypto';
-import type Database from 'better-sqlite3';
 import type { NextFunction, Request, Response } from 'express';
 import {
   getAdminPassword,
@@ -9,40 +8,11 @@ import {
 
 export const SESSION_COOKIE_NAME = 'shelfscale_session';
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
-const REVOKED_PRUNE_INTERVAL_MS = 60 * 1000;
 
 interface SessionPayload {
   role: 'admin';
-  jti: string;
   iat: number;
   exp: number;
-}
-
-// Track last prune timestamp per DB instance to avoid unnecessary DELETE writes on every read
-const lastRevokedPruneByDb = new WeakMap<Database.Database, number>();
-
-export function pruneExpiredRevokedTokens(
-  db: Database.Database,
-  now = Date.now()
-): number {
-  const res = db.prepare('DELETE FROM revoked_tokens WHERE expires_at <= ?').run(now);
-  lastRevokedPruneByDb.set(db, now);
-  return res.changes;
-}
-
-function isTokenRevokedInDb(
-  db: Database.Database,
-  jti: string,
-  now = Date.now()
-): boolean {
-  const lastPruned = lastRevokedPruneByDb.get(db) ?? 0;
-  if (now - lastPruned >= REVOKED_PRUNE_INTERVAL_MS) {
-    pruneExpiredRevokedTokens(db, now);
-  }
-  const row = db
-    .prepare('SELECT 1 FROM revoked_tokens WHERE jti = ? AND expires_at > ?')
-    .get(jti, now);
-  return Boolean(row);
 }
 
 function sign(data: string): string {
@@ -56,7 +26,6 @@ function sign(data: string): string {
 export function createSessionToken(now = Date.now()): string {
   const payload: SessionPayload = {
     role: 'admin',
-    jti: crypto.randomBytes(16).toString('hex'),
     iat: now,
     exp: now + SESSION_TTL_MS,
   };
@@ -67,7 +36,6 @@ export function createSessionToken(now = Date.now()): string {
 
 export function verifySessionToken(
   token: unknown,
-  db?: Database.Database,
   now = Date.now()
 ): SessionPayload | null {
   if (typeof token !== 'string' || !token.includes('.')) return null;
@@ -89,38 +57,16 @@ export function verifySessionToken(
     const payload = JSON.parse(
       Buffer.from(encoded, 'base64url').toString('utf8')
     ) as SessionPayload;
-    if (
-      payload.role !== 'admin' ||
-      typeof payload.exp !== 'number' ||
-      typeof payload.jti !== 'string'
-    ) {
+    if (payload.role !== 'admin' || typeof payload.exp !== 'number') {
       return null;
     }
     if (payload.exp <= now) {
-      return null;
-    }
-    if (db && isTokenRevokedInDb(db, payload.jti, now)) {
       return null;
     }
     return payload;
   } catch {
     return null;
   }
-}
-
-export function revokeSessionToken(
-  token: unknown,
-  db?: Database.Database,
-  now = Date.now()
-): boolean {
-  const payload = verifySessionToken(token, db, now);
-  if (!payload || !db) return false;
-  db.prepare(
-    `INSERT INTO revoked_tokens (jti, expires_at) VALUES (?, ?)
-     ON CONFLICT(jti) DO UPDATE SET expires_at = excluded.expires_at`
-  ).run(payload.jti, payload.exp);
-  pruneExpiredRevokedTokens(db, now);
-  return true;
 }
 
 export function verifyAdminPassword(candidate: string): boolean {
@@ -131,9 +77,9 @@ export function verifyAdminPassword(candidate: string): boolean {
   return crypto.timingSafeEqual(a, b);
 }
 
-export function isRequestAuthenticated(req: Request, db?: Database.Database): boolean {
+export function isRequestAuthenticated(req: Request): boolean {
   const token = req.cookies?.[SESSION_COOKIE_NAME];
-  return verifySessionToken(token, db) !== null;
+  return verifySessionToken(token) !== null;
 }
 
 export function shouldUseSecureCookie(req: Request): boolean {
@@ -323,34 +269,30 @@ export function createLoginRateLimiter(options?: {
 }
 
 /**
- * Strict Admin middleware — ALWAYS requires a valid, non-revoked signed session cookie.
+ * Strict Admin middleware — ALWAYS requires a valid signed session cookie.
  */
-export function createRequireAdmin(db: Database.Database) {
-  return function requireAdmin(req: Request, res: Response, next: NextFunction): void {
-    if (!isRequestAuthenticated(req, db)) {
-      res.status(401).json({ error: 'Admin authentication required' });
-      return;
-    }
-    next();
-  };
+export function requireAdmin(req: Request, res: Response, next: NextFunction): void {
+  if (!isRequestAuthenticated(req)) {
+    res.status(401).json({ error: 'Authentication required' });
+    return;
+  }
+  next();
 }
 
 /**
  * Reader write middleware — fail-closed by default (PROTECT_USER_WRITES=true).
  */
-export function createRequireUserWriteAuth(db: Database.Database) {
-  return function requireUserWriteAuth(
-    req: Request,
-    res: Response,
-    next: NextFunction
-  ): void {
-    if (isProtectUserWritesEnabled() && !isRequestAuthenticated(req, db)) {
-      res.status(401).json({
-        error: 'Authentication required to modify notes, reading status, or loans',
-        protectUserWrites: true,
-      });
-      return;
-    }
-    next();
-  };
+export function requireUserWriteAuth(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): void {
+  if (isProtectUserWritesEnabled() && !isRequestAuthenticated(req)) {
+    res.status(401).json({
+      error: 'Authentication required to modify notes, reading status, or loans',
+      protectUserWrites: true,
+    });
+    return;
+  }
+  next();
 }
