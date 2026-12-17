@@ -3,6 +3,7 @@ import { DEFAULT_SHELVES } from './defaults';
 import {
   computeShelfStats,
   computeSnappedPlacement,
+  evaluateBookstoreFit,
   findRotationPlacement,
   getShelfUsableAreaCm2,
   settleShelfPlacements,
@@ -92,4 +93,23 @@ assert.equal(stats.freeFloorWidthCm, 12.4);
 assert.equal(stats.tallZoneClearanceCm, 24.4);
 assert.equal(stats.lowZoneClearanceCm, 14.8);
 
-console.log('All 10 bookshelf physics & analytics assertions passed!');
+// 11. Bookstore fit check (standing + flat + depth overhang + clearance)
+const fitResults = evaluateBookstoreFit(
+  DEFAULT_SHELVES,
+  [{ bookId: 't1', shelfId: nicheA.id, x: 0, y: 0, orientation: 'vertical' }],
+  statsBookMap,
+  { height: 26.0, width: 3.0, depth: 21.0 }
+);
+const wallFit = fitResults.find((r) => r.shelf.id === wallShelf.id)!;
+const nicheAFit = fitResults.find((r) => r.shelf.id === nicheA.id)!;
+assert.equal(wallFit.standing.fits, false, '26cm tall book cannot stand on 25cm wall shelf');
+assert.equal(wallFit.flat.fits, true, '26cm book can lie flat on 45cm wide wall shelf');
+assert.equal(wallFit.depthOk, false, '21cm deep book overhangs 20cm deep wall shelf');
+assert.equal(wallFit.overhangCm, 1.0);
+assert.equal(nicheAFit.standing.fits, true, '26cm book can stand in Niche A tall zone (27.4cm)');
+assert.equal(nicheAFit.standing.zone, 'tall');
+assert.equal(nicheAFit.standing.verticalClearanceCm, 1.4);
+assert.equal(nicheAFit.depthOk, true, '21cm deep book fits 22cm deep Niche A');
+assert.equal(nicheAFit.depthMarginCm, 1.0);
+
+console.log('All 11 bookshelf physics, analytics & fit-check assertions passed!');

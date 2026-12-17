@@ -1,10 +1,12 @@
 import type {
   Book,
   Orientation,
+  OrientationFitOption,
   PlacedBookRect,
   Placement,
   RectCm,
   Shelf,
+  ShelfFitEvaluation,
   ShelfStats,
   SnapResult,
 } from '../types';
@@ -665,4 +667,178 @@ export function computeShelfStats(
 export function getBookDepthOverhang(book: Book, shelf: Shelf): number {
   const diff = book.depth - shelf.depth;
   return diff > EPS ? roundCm(diff) : 0;
+}
+
+function classifyShelfZone(
+  shelf: Shelf,
+  x: number,
+  w: number
+): 'full' | 'tall' | 'low' | 'spanning' {
+  if (shelf.type === 'rect') return 'full';
+  const lowWidth = roundCm(shelf.totalWidth - shelf.tallWidth);
+  if (shelf.tallSide === 'left') {
+    if (x + w <= shelf.tallWidth + EPS) return 'tall';
+    if (x >= shelf.tallWidth - EPS) return 'low';
+    return 'spanning';
+  }
+  if (x >= lowWidth - EPS) return 'tall';
+  if (x + w <= lowWidth + EPS) return 'low';
+  return 'spanning';
+}
+
+function evaluateOrientationFit(
+  shelf: Shelf,
+  w: number,
+  h: number,
+  others: RectCm[]
+): OrientationFitOption {
+  const { totalWidth, maxHeight } = getShelfBounds(shelf);
+
+  if (w > totalWidth + EPS) {
+    return {
+      fits: false,
+      reason: `Too wide (${formatCm(w)} > ${formatCm(totalWidth)} cm)`,
+    };
+  }
+  if (h > maxHeight + EPS) {
+    return {
+      fits: false,
+      reason: `Too tall (${formatCm(h)} > ${formatCm(maxHeight)} cm)`,
+    };
+  }
+
+  const maxX = Math.max(0, roundCm(totalWidth - w));
+  const xCandidates = new Set<number>([0, maxX]);
+
+  if (shelf.type === 'l-shape') {
+    const stepX =
+      shelf.tallSide === 'left'
+        ? shelf.tallWidth
+        : roundCm(shelf.totalWidth - shelf.tallWidth);
+    if (stepX - w >= -EPS && stepX - w <= maxX + EPS) {
+      xCandidates.add(roundCm(Math.max(0, Math.min(maxX, stepX - w))));
+    }
+    if (stepX >= -EPS && stepX <= maxX + EPS) {
+      xCandidates.add(roundCm(Math.max(0, Math.min(maxX, stepX))));
+    }
+  }
+
+  for (const other of others) {
+    const edges = [
+      other.x + other.w,
+      other.x - w,
+      other.x,
+      other.x + other.w - w,
+      other.x + (other.w - w) / 2,
+    ];
+    for (const edge of edges) {
+      if (edge >= -EPS && edge <= maxX + EPS) {
+        xCandidates.add(roundCm(Math.max(0, Math.min(maxX, edge))));
+      }
+    }
+  }
+
+  // Fine sweep across shelf width to guarantee we never miss a valid gap
+  for (let sx = 0; sx <= maxX + EPS; sx = roundCm(sx + 0.5)) {
+    xCandidates.add(Math.min(maxX, sx));
+  }
+
+  // Prefer floor placement first (y === 0), then lowest stack, then largest vertical clearance
+  let best: {
+    x: number;
+    y: number;
+    clearance: number;
+    zone: 'full' | 'tall' | 'low' | 'spanning';
+  } | null = null;
+
+  for (const x of xCandidates) {
+    const validYs = getValidRestingHeights(shelf, x, w, h, others);
+    for (const y of validYs) {
+      const ceiling = getCeilingAtSpan(shelf, x, w);
+      const clearance = roundCm(Math.max(0, ceiling - (y + h)));
+      const zone = classifyShelfZone(shelf, x, w);
+
+      if (!best) {
+        best = { x, y, clearance, zone };
+        continue;
+      }
+
+      const bestOnFloor = best.y <= EPS;
+      const curOnFloor = y <= EPS;
+      if (curOnFloor && !bestOnFloor) {
+        best = { x, y, clearance, zone };
+      } else if (curOnFloor === bestOnFloor) {
+        if (clearance > best.clearance + EPS || (Math.abs(clearance - best.clearance) <= EPS && y < best.y - EPS)) {
+          best = { x, y, clearance, zone };
+        }
+      }
+    }
+  }
+
+  if (best) {
+    return {
+      fits: true,
+      x: best.x,
+      y: best.y,
+      stacked: best.y > EPS,
+      zone: best.zone,
+      verticalClearanceCm: best.clearance,
+    };
+  }
+
+  // Determine a helpful reason why it doesn't fit given current placements
+  const emptyCheck = getValidRestingHeights(shelf, 0, w, h, []);
+  const emptyRightCheck = getValidRestingHeights(shelf, maxX, w, h, []);
+  if (
+    shelf.type === 'l-shape' &&
+    emptyCheck.length === 0 &&
+    emptyRightCheck.length === 0 &&
+    h > shelf.lowHeight + EPS &&
+    w > shelf.tallWidth + EPS
+  ) {
+    return {
+      fits: false,
+      reason: `Blocked by L-cutout (tall zone is ${formatCm(shelf.tallWidth)} cm wide)`,
+    };
+  }
+
+  return {
+    fits: false,
+    reason: 'No open space wide/tall enough with current books',
+  };
+}
+
+/**
+ * Evaluates a prospective bookstore purchase (height, width, depth in cm)
+ * against all shelves and current placements without mutating any state.
+ */
+export function evaluateBookstoreFit(
+  shelves: Shelf[],
+  placements: Placement[],
+  bookMap: Map<string, Book>,
+  candidate: { height: number; width: number; depth: number }
+): ShelfFitEvaluation[] {
+  return shelves.map((shelf) => {
+    const placedRects = getPlacedBookRects(shelf.id, placements, bookMap);
+    const stats = computeShelfStats(shelf, placements, bookMap);
+
+    const standingDims = getVisualDimensions(candidate, 'vertical');
+    const flatDims = getVisualDimensions(candidate, 'horizontal');
+
+    const standing = evaluateOrientationFit(shelf, standingDims.w, standingDims.h, placedRects);
+    const flat = evaluateOrientationFit(shelf, flatDims.w, flatDims.h, placedRects);
+
+    const depthMarginCm = roundCm(shelf.depth - candidate.depth);
+    const overhangCm = depthMarginCm < -EPS ? roundCm(-depthMarginCm) : 0;
+
+    return {
+      shelf,
+      standing,
+      flat,
+      depthOk: overhangCm === 0,
+      depthMarginCm,
+      overhangCm,
+      freeFloorWidthCm: stats.freeFloorWidthCm,
+    };
+  });
 }

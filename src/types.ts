@@ -1,5 +1,9 @@
 export type Orientation = 'vertical' | 'horizontal';
 
+export type ReadingStatus = 'unread' | 'reading' | 'finished';
+
+export type NoteType = 'note' | 'quote' | 'thought';
+
 export interface RectShelf {
   id: string;
   name: string;
@@ -35,6 +39,13 @@ export interface Book {
   width: number;
   /** Front-to-back cover depth in cm */
   depth: number;
+  reading_status?: ReadingStatus;
+  started_at?: string | null;
+  finished_at?: string | null;
+  loaned_to?: string | null;
+  loaned_at?: string | null;
+  created_at?: string;
+  updated_at?: string;
 }
 
 export interface Placement {
@@ -47,11 +58,22 @@ export interface Placement {
   orientation: Orientation;
 }
 
+export interface BookNote {
+  id: string;
+  book_id: string;
+  type: NoteType;
+  content: string;
+  page_number: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface LibraryState {
   version: number;
   shelves: Shelf[];
   books: Book[];
   placements: Placement[];
+  notes?: BookNote[];
 }
 
 export interface RectCm {
@@ -89,4 +111,25 @@ export interface ShelfStats {
   lowZoneClearanceCm?: number;
   tallZoneHeightCm?: number;
   lowZoneHeightCm?: number;
+}
+
+export interface OrientationFitOption {
+  fits: boolean;
+  x?: number;
+  y?: number;
+  stacked?: boolean;
+  zone?: 'full' | 'tall' | 'low' | 'spanning';
+  verticalClearanceCm?: number;
+  reason?: string;
+}
+
+export interface ShelfFitEvaluation {
+  shelf: Shelf;
+  standing: OrientationFitOption;
+  flat: OrientationFitOption;
+  depthOk: boolean;
+  /** Positive = spare depth in cm, negative = overhang in cm */
+  depthMarginCm: number;
+  overhangCm: number;
+  freeFloorWidthCm: number;
 }
