@@ -2,6 +2,7 @@ node_modules/
 dist/
 dist-server/
 .env
+data/library.json
 data/*.db
 data/*.db-wal
 data/*.db-shm

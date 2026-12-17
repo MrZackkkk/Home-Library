@@ -6,8 +6,10 @@ import {
   evaluateBookstoreFit,
   findRotationPlacement,
   getShelfUsableAreaCm2,
+  isPlacementSupported,
   settleShelfPlacements,
   validateRectInShelf,
+  validateShelfPlacements,
 } from './physics';
 import type { Book, Placement } from '../types';
 
@@ -112,4 +114,64 @@ assert.equal(nicheAFit.standing.verticalClearanceCm, 1.4);
 assert.equal(nicheAFit.depthOk, true, '21cm deep book fits 22cm deep Niche A');
 assert.equal(nicheAFit.depthMarginCm, 1.0);
 
-console.log('All 11 bookshelf physics, analytics & fit-check assertions passed!');
+// 12. Center-of-mass stacking stability & tipping prevention
+const baseWide = { x: 0, y: 0, w: 20.0, h: 3.0 };
+assert.equal(
+  isPlacementSupported(19.55, 20.0, 3.0, [baseWide]),
+  false,
+  '20cm horizontal book must NOT balance on a 0.45cm edge sliver'
+);
+assert.equal(
+  isPlacementSupported(11.0, 20.0, 3.0, [baseWide]),
+  false,
+  '20cm book with >50% overhang (CoM at 21.0 > 20.0) must tip and be rejected'
+);
+assert.equal(
+  isPlacementSupported(8.0, 20.0, 3.0, [baseWide]),
+  true,
+  '20cm book with CoM at 18.0 inside [8.0, 20.0] support span must be stable'
+);
+
+// Multi-book bridging (two vertical pillars supporting a horizontal bridge)
+const leftPillar = { x: 0, y: 0, w: 4.0, h: 20.0 };
+const rightPillar = { x: 16.0, y: 0, w: 4.0, h: 20.0 };
+assert.equal(
+  isPlacementSupported(0, 20.0, 20.0, [leftPillar, rightPillar]),
+  true,
+  'Horizontal book bridging two pillars with CoM (10cm) between [0, 20] must be valid'
+);
+
+// Asymmetric two-pillar overhang that tips (CoM outside rightmost support)
+const nearPillar = { x: 5.0, y: 0, w: 3.0, h: 20.0 };
+assert.equal(
+  isPlacementSupported(0, 20.0, 20.0, [leftPillar, nearPillar]),
+  false,
+  'Horizontal book with CoM (10cm) past rightmost support (8cm) must tip'
+);
+
+// Full shelf validator rejects tipping stack and accepts stable stack
+const stackBooks = new Map<string, Book>([
+  ['base', { id: 'base', title: 'Base', color: '#111111', height: 20, width: 3, depth: 15 }],
+  ['top', { id: 'top', title: 'Top', color: '#222222', height: 20, width: 3, depth: 15 }],
+]);
+const tippingCheck = validateShelfPlacements(
+  wallShelf,
+  [
+    { bookId: 'base', shelfId: wallShelf.id, x: 0, y: 0, orientation: 'horizontal' },
+    { bookId: 'top', shelfId: wallShelf.id, x: 19.55, y: 3, orientation: 'horizontal' },
+  ],
+  stackBooks
+);
+assert.equal(tippingCheck.valid, false, 'validateShelfPlacements must reject tipping sliver stack');
+
+const stableCheck = validateShelfPlacements(
+  wallShelf,
+  [
+    { bookId: 'base', shelfId: wallShelf.id, x: 0, y: 0, orientation: 'horizontal' },
+    { bookId: 'top', shelfId: wallShelf.id, x: 5, y: 3, orientation: 'horizontal' },
+  ],
+  stackBooks
+);
+assert.equal(stableCheck.valid, true, 'validateShelfPlacements must accept balanced stack');
+
+console.log('All 12 bookshelf physics, analytics, CoM stability & fit-check assertions passed!');

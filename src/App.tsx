@@ -1,6 +1,10 @@
-import { useCallback, useEffect, useState } from 'react';
-import { AdminPage } from './pages/AdminPage';
+import { Suspense, lazy, useCallback, useEffect, useState } from 'react';
+import { Loader2 } from 'lucide-react';
 import { ReaderPage } from './pages/ReaderPage';
+
+const AdminPage = lazy(() =>
+  import('./pages/AdminPage').then((mod) => ({ default: mod.AdminPage }))
+);
 
 function getCurrentPath(): string {
   if (typeof window === 'undefined') return '/';
@@ -30,7 +34,20 @@ export default function App() {
   const isAdminRoute = pathname === '/admin' || pathname.startsWith('/admin/');
 
   if (isAdminRoute) {
-    return <AdminPage onNavigate={navigate} />;
+    return (
+      <Suspense
+        fallback={
+          <div className="admin-auth-page">
+            <div className="reader-loading">
+              <Loader2 size={24} className="spin" />
+              <span>Loading Admin Studio…</span>
+            </div>
+          </div>
+        }
+      >
+        <AdminPage onNavigate={navigate} />
+      </Suspense>
+    );
   }
 
   return <ReaderPage onNavigate={navigate} />;

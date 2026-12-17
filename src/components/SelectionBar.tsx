@@ -24,7 +24,7 @@ interface SelectionBarProps {
   onClose: () => void;
 }
 
-export const SelectionBar: React.FC<SelectionBarProps> = ({
+export const SelectionBar: React.FC<SelectionBarProps> = React.memo(({
   book,
   placement,
   shelf,
@@ -137,4 +137,4 @@ export const SelectionBar: React.FC<SelectionBarProps> = ({
       </div>
     </div>
   );
-};
+});

@@ -12,12 +12,18 @@ services:
         required: false
     environment:
       - NODE_ENV=production
+      - HOST=${HOST:-0.0.0.0}
       - PORT=${PORT:-3000}
       - DB_PATH=${DB_PATH:-/app/data/library.db}
       - ADMIN_PASSWORD=${ADMIN_PASSWORD:-}
       - SESSION_SECRET=${SESSION_SECRET:-}
-      - PROTECT_USER_WRITES=${PROTECT_USER_WRITES:-false}
+      - PROTECT_USER_WRITES=${PROTECT_USER_WRITES:-true}
+      - PUBLIC_PRIVATE_FIELDS=${PUBLIC_PRIVATE_FIELDS:-false}
+      - TRUST_PROXY=${TRUST_PROXY:-false}
     volumes:
+      # Container runs as `node` (UID 1000, GID 1000). On Linux hosts, pre-create and
+      # grant ownership before `docker compose up` so SQLite can write WAL files:
+      #   mkdir -p ./data && sudo chown -R 1000:1000 ./data
       - ./data:/app/data
     healthcheck:
       test:

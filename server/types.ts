@@ -62,21 +62,19 @@ export interface BookNote {
   updated_at: string;
 }
 
+export interface DeletedBookSummary extends Book {
+  deleted_at: string;
+  notes_count: number;
+}
+
 export interface FullLibraryResponse {
   version: number;
+  revision: number;
+  layoutRevision: number;
+  metadataRevision: number;
+  privateFieldsHidden: boolean;
   shelves: Shelf[];
   books: Book[];
   placements: Placement[];
   notes: BookNote[];
-}
-
-export interface SearchMatch {
-  bookId: string;
-  matchedTitle: boolean;
-  matchingNotes: {
-    id: string;
-    type: NoteType;
-    page_number: string | null;
-    snippet: string;
-  }[];
 }

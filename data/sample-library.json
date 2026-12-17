@@ -1,0 +1,123 @@
+{
+  "version": 2,
+  "shelves": [
+    {
+      "id": "wall-shelf",
+      "name": "Wall Shelf",
+      "subtitle": "Rectangular",
+      "type": "rect",
+      "width": 45,
+      "height": 25,
+      "depth": 20
+    },
+    {
+      "id": "niche-a",
+      "name": "L-Shaped Niche A",
+      "subtitle": "Tall Left",
+      "type": "l-shape",
+      "tallSide": "left",
+      "totalWidth": 34.4,
+      "tallWidth": 17,
+      "tallHeight": 27.4,
+      "lowHeight": 17.8,
+      "depth": 22
+    },
+    {
+      "id": "niche-b",
+      "name": "L-Shaped Niche B",
+      "subtitle": "Tall Right (Mirrored)",
+      "type": "l-shape",
+      "tallSide": "right",
+      "totalWidth": 34.4,
+      "tallWidth": 17,
+      "tallHeight": 27.4,
+      "lowHeight": 17.8,
+      "depth": 22
+    }
+  ],
+  "books": [
+    {
+      "id": "sample-book-1",
+      "title": "The Architecture of Happiness",
+      "color": "#C85A32",
+      "height": 23.2,
+      "width": 2.8,
+      "depth": 15.8,
+      "reading_status": "finished",
+      "started_at": null,
+      "finished_at": null,
+      "loaned_to": null,
+      "loaned_at": null
+    },
+    {
+      "id": "sample-book-2",
+      "title": "Dune",
+      "color": "#D49B35",
+      "height": 24.4,
+      "width": 4.6,
+      "depth": 16.5,
+      "reading_status": "reading",
+      "started_at": null,
+      "finished_at": null,
+      "loaned_to": null,
+      "loaned_at": null
+    },
+    {
+      "id": "sample-book-3",
+      "title": "The Design of Everyday Things",
+      "color": "#2D6A74",
+      "height": 21.0,
+      "width": 2.6,
+      "depth": 14.0,
+      "reading_status": "unread",
+      "started_at": null,
+      "finished_at": null,
+      "loaned_to": null,
+      "loaned_at": null
+    },
+    {
+      "id": "sample-book-4",
+      "title": "Invisible Cities",
+      "color": "#3A4E8C",
+      "height": 20.5,
+      "width": 1.8,
+      "depth": 13.5,
+      "reading_status": "unread",
+      "started_at": null,
+      "finished_at": null,
+      "loaned_to": null,
+      "loaned_at": null
+    }
+  ],
+  "placements": [
+    {
+      "bookId": "sample-book-1",
+      "shelfId": "wall-shelf",
+      "x": 0,
+      "y": 0,
+      "orientation": "vertical"
+    },
+    {
+      "bookId": "sample-book-4",
+      "shelfId": "wall-shelf",
+      "x": 2.8,
+      "y": 0,
+      "orientation": "vertical"
+    },
+    {
+      "bookId": "sample-book-2",
+      "shelfId": "niche-a",
+      "x": 0,
+      "y": 0,
+      "orientation": "vertical"
+    },
+    {
+      "bookId": "sample-book-3",
+      "shelfId": "niche-a",
+      "x": 11.0,
+      "y": 0,
+      "orientation": "horizontal"
+    }
+  ],
+  "notes": []
+}

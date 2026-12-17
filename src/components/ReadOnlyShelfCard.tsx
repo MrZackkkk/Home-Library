@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -35,7 +35,7 @@ interface ReadOnlyShelfCardProps {
 const FRAME_THICKNESS = 10;
 const FRAME_OFFSET = FRAME_THICKNESS + 1;
 
-export const ReadOnlyShelfCard: React.FC<ReadOnlyShelfCardProps> = ({
+export const ReadOnlyShelfCard: React.FC<ReadOnlyShelfCardProps> = React.memo(({
   shelf,
   placedBooks,
   stats,
@@ -53,12 +53,6 @@ export const ReadOnlyShelfCard: React.FC<ReadOnlyShelfCardProps> = ({
   const widthPx = totalWidth * pxPerCm;
   const heightPx = maxHeight * pxPerCm;
 
-  const maxXTick = Math.floor(totalWidth);
-  const xTicks = Array.from({ length: maxXTick + 1 }, (_, i) => i);
-
-  const maxYTick = Math.floor(maxHeight);
-  const yTicks = Array.from({ length: maxYTick + 1 }, (_, i) => i);
-
   const zoneSplitX =
     shelf.type === 'l-shape'
       ? shelf.tallSide === 'left'
@@ -70,6 +64,47 @@ export const ReadOnlyShelfCard: React.FC<ReadOnlyShelfCardProps> = ({
     shelf.type === 'l-shape'
       ? +(shelf.totalWidth - shelf.tallWidth).toFixed(1)
       : null;
+
+  const yLabelStep = pxPerCm >= 16 ? 5 : 10;
+  const yLabels = useMemo(() => {
+    const labels: number[] = [];
+    const maxYTick = Math.floor(maxHeight);
+    for (let cm = 0; cm <= maxYTick; cm += yLabelStep) {
+      const nearTop = maxHeight - cm < 2.2;
+      const nearLeftStep =
+        shelf.type === 'l-shape' &&
+        shelf.tallSide === 'right' &&
+        Math.abs(shelf.lowHeight - cm) < 2.2;
+      if (!nearTop && !nearLeftStep) {
+        labels.push(cm);
+      }
+    }
+    return labels;
+  }, [maxHeight, shelf, yLabelStep]);
+
+  const xLabelStep = pxPerCm >= 16 ? 5 : 10;
+  const xLabels = useMemo(() => {
+    const labels: number[] = [];
+    const maxXTick = Math.floor(totalWidth);
+    for (let cm = 0; cm <= maxXTick; cm += xLabelStep) {
+      const nearEnd = totalWidth - cm < 2.8;
+      const nearSplit = zoneSplitX !== null && Math.abs(zoneSplitX - cm) < 2.6;
+      if (!nearEnd && !nearSplit) {
+        labels.push(cm);
+      }
+    }
+    return labels;
+  }, [totalWidth, xLabelStep, zoneSplitX]);
+
+  const rulerVars = useMemo(
+    () =>
+      ({
+        '--ruler-minor': `${pxPerCm}px`,
+        '--ruler-mid': `${pxPerCm * 5}px`,
+        '--ruler-major': `${pxPerCm * 10}px`,
+      }) as React.CSSProperties,
+    [pxPerCm]
+  );
 
   const matchCountOnShelf = matchedBookIds
     ? placedBooks.filter((r) => matchedBookIds.has(r.book.id)).length
@@ -157,36 +192,21 @@ export const ReadOnlyShelfCard: React.FC<ReadOnlyShelfCardProps> = ({
             <div
               className="ruler-vertical ruler-vertical--left ruler-vertical--compact"
               style={{
+                ...rulerVars,
                 height: `${heightPx}px`,
                 marginTop: `${FRAME_OFFSET}px`,
               }}
             >
-              {yTicks.map((cm) => {
-                const isMajor = cm % 10 === 0;
-                const isMid = cm % 5 === 0 && !isMajor;
-                const nearTop = maxHeight - cm < 2.2;
-                const nearLeftStep =
-                  shelf.type === 'l-shape' &&
-                  shelf.tallSide === 'right' &&
-                  Math.abs(shelf.lowHeight - cm) < 2.2;
-                const showLabel =
-                  !nearTop &&
-                  !nearLeftStep &&
-                  (isMajor || (pxPerCm >= 16 && isMid));
-                return (
-                  <div
-                    key={cm}
-                    className={`ruler-tick-y ${
-                      isMajor ? 'major' : isMid ? 'mid' : 'minor'
-                    }`}
-                    style={{ bottom: `${cm * pxPerCm}px` }}
-                  >
-                    {showLabel && (
-                      <span className="ruler-label-y mono">{cm}</span>
-                    )}
-                  </div>
-                );
-              })}
+              <div className="ruler-vertical__ticks" aria-hidden="true" />
+              {yLabels.map((cm) => (
+                <span
+                  key={cm}
+                  className="ruler-label-y ruler-label-y--abs mono"
+                  style={{ bottom: `${cm * pxPerCm}px` }}
+                >
+                  {cm}
+                </span>
+              ))}
               <div
                 className="ruler-tick-y endpoint"
                 style={{ bottom: `${heightPx}px` }}
@@ -352,34 +372,21 @@ export const ReadOnlyShelfCard: React.FC<ReadOnlyShelfCardProps> = ({
           <div
             className="ruler-horizontal"
             style={{
+              ...rulerVars,
               width: `${widthPx}px`,
               marginLeft: `${34 + FRAME_OFFSET}px`,
             }}
           >
-            {xTicks.map((cm) => {
-              const isMajor = cm % 10 === 0;
-              const isMid = cm % 5 === 0 && !isMajor;
-              const nearEnd = totalWidth - cm < 2.8;
-              const nearSplit =
-                zoneSplitX !== null && Math.abs(zoneSplitX - cm) < 2.6;
-              const showLabel =
-                !nearEnd &&
-                !nearSplit &&
-                (isMajor || (pxPerCm >= 16 && isMid));
-              return (
-                <div
-                  key={cm}
-                  className={`ruler-tick-x ${
-                    isMajor ? 'major' : isMid ? 'mid' : 'minor'
-                  }`}
-                  style={{ left: `${cm * pxPerCm}px` }}
-                >
-                  {showLabel && (
-                    <span className="ruler-label-x mono">{cm}</span>
-                  )}
-                </div>
-              );
-            })}
+            <div className="ruler-horizontal__ticks" aria-hidden="true" />
+            {xLabels.map((cm) => (
+              <span
+                key={cm}
+                className="ruler-label-x mono"
+                style={{ left: `${cm * pxPerCm}px` }}
+              >
+                {cm}
+              </span>
+            ))}
             <div
               className="ruler-tick-x endpoint"
               style={{ left: `${widthPx}px` }}
@@ -457,4 +464,4 @@ export const ReadOnlyShelfCard: React.FC<ReadOnlyShelfCardProps> = ({
       </div>
     </section>
   );
-};
+});

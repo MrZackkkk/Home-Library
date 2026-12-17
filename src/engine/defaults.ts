@@ -1,4 +1,4 @@
-import type { LibraryState, Shelf } from '../types';
+import type { Shelf } from '../types';
 
 export const DEFAULT_PX_PER_CM = 16;
 export const MIN_PX_PER_CM = 8;
@@ -39,68 +39,6 @@ export const DEFAULT_SHELVES: Shelf[] = [
     depth: 22.0,
   },
 ];
-
-export const DEFAULT_LIBRARY_STATE: LibraryState = {
-  version: 1,
-  shelves: DEFAULT_SHELVES,
-  books: [
-    {
-      id: 'book-arch-happiness',
-      title: 'The Architecture of Happiness',
-      color: '#C85A32',
-      height: 23.2,
-      width: 2.8,
-      depth: 15.8,
-    },
-    {
-      id: 'book-dune-hc',
-      title: 'Dune',
-      color: '#D49B35',
-      height: 24.4,
-      width: 4.6,
-      depth: 16.5,
-    },
-    {
-      id: 'book-everyday-things',
-      title: 'The Design of Everyday Things',
-      color: '#2D6A74',
-      height: 21.0,
-      width: 2.6,
-      depth: 14.0,
-    },
-    {
-      id: 'book-world-atlas',
-      title: 'World Atlas (Large Folio)',
-      color: '#3A4E8C',
-      height: 26.2,
-      width: 3.4,
-      depth: 23.5,
-    },
-  ],
-  placements: [
-    {
-      bookId: 'book-arch-happiness',
-      shelfId: 'wall-shelf',
-      x: 0,
-      y: 0,
-      orientation: 'vertical',
-    },
-    {
-      bookId: 'book-dune-hc',
-      shelfId: 'niche-a',
-      x: 0,
-      y: 0,
-      orientation: 'vertical',
-    },
-    {
-      bookId: 'book-everyday-things',
-      shelfId: 'niche-a',
-      x: 11.0,
-      y: 0,
-      orientation: 'horizontal',
-    },
-  ],
-};
 
 export const BOOK_COLOR_PRESETS = [
   '#C85A32', // Terracotta

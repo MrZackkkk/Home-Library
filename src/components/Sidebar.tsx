@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   BookOpen,
   Copy,
@@ -15,6 +15,7 @@ import {
   normalizeHex,
 } from '../engine/defaults';
 import { formatCm } from '../engine/physics';
+import { BOOK_LIMITS } from '../shared/validation';
 import type { Book, Placement, Shelf } from '../types';
 
 export interface BookDraft {
@@ -32,6 +33,8 @@ interface SidebarProps {
   editingBook: Book | null;
   selectedBookId: string | null;
   isInventoryDropHover: boolean;
+  isMobileOpen?: boolean;
+  onCloseMobile?: () => void;
   sidebarRef: React.RefObject<HTMLElement>;
   onAddBook: (draft: BookDraft) => void;
   onUpdateBook: (bookId: string, draft: BookDraft) => void;
@@ -52,13 +55,15 @@ const DEFAULT_DRAFT = {
   depth: '15.0',
 };
 
-export const Sidebar: React.FC<SidebarProps> = ({
+export const Sidebar: React.FC<SidebarProps> = React.memo(({
   books,
   placements,
   shelves,
   editingBook,
   selectedBookId,
   isInventoryDropHover,
+  isMobileOpen = false,
+  onCloseMobile,
   sidebarRef,
   onAddBook,
   onUpdateBook,
@@ -91,15 +96,26 @@ export const Sidebar: React.FC<SidebarProps> = ({
     }
   }, [editingBook]);
 
-  const placementByBookId = new Map(placements.map((p) => [p.bookId, p]));
-  const shelfNameById = new Map(shelves.map((s) => [s.id, s.name]));
-
-  const unplacedBooks = books.filter((b) => !placementByBookId.has(b.id));
-  const filteredBooks = (activeTab === 'unplaced' ? unplacedBooks : books).filter(
-    (b) =>
-      searchQuery.trim() === '' ||
-      b.title.toLowerCase().includes(searchQuery.trim().toLowerCase())
+  const placementByBookId = useMemo(
+    () => new Map(placements.map((p) => [p.bookId, p])),
+    [placements]
   );
+  const shelfNameById = useMemo(
+    () => new Map(shelves.map((s) => [s.id, s.name])),
+    [shelves]
+  );
+
+  const unplacedBooks = useMemo(
+    () => books.filter((b) => !placementByBookId.has(b.id)),
+    [books, placementByBookId]
+  );
+
+  const filteredBooks = useMemo(() => {
+    const source = activeTab === 'unplaced' ? unplacedBooks : books;
+    const needle = searchQuery.trim().toLowerCase();
+    if (!needle) return source;
+    return source.filter((b) => b.title.toLowerCase().includes(needle));
+  }, [activeTab, books, searchQuery, unplacedBooks]);
 
   const handleColorPickerChange = (nextColor: string) => {
     const upper = nextColor.toUpperCase();
@@ -146,20 +162,28 @@ export const Sidebar: React.FC<SidebarProps> = ({
     const d = parseFloat(depth);
     const validHex = normalizeHex(hexInput) ?? color;
 
-    if (!trimmedTitle) {
-      setFormError('Please enter a book title.');
+    if (!trimmedTitle || trimmedTitle.length > BOOK_LIMITS.titleMaxLength) {
+      setFormError(
+        `Title must be between ${BOOK_LIMITS.titleMinLength} and ${BOOK_LIMITS.titleMaxLength} characters.`
+      );
       return;
     }
-    if (!(h > 0 && h <= 60)) {
-      setFormError('Height must be between 0.1 and 60 cm.');
+    if (!(h >= BOOK_LIMITS.heightMinCm && h <= BOOK_LIMITS.heightMaxCm)) {
+      setFormError(
+        `Height must be between ${BOOK_LIMITS.heightMinCm} and ${BOOK_LIMITS.heightMaxCm} cm.`
+      );
       return;
     }
-    if (!(w > 0 && w <= 30)) {
-      setFormError('Spine width must be between 0.1 and 30 cm.');
+    if (!(w >= BOOK_LIMITS.widthMinCm && w <= BOOK_LIMITS.widthMaxCm)) {
+      setFormError(
+        `Spine width must be between ${BOOK_LIMITS.widthMinCm} and ${BOOK_LIMITS.widthMaxCm} cm.`
+      );
       return;
     }
-    if (!(d > 0 && d <= 60)) {
-      setFormError('Depth must be between 0.1 and 60 cm.');
+    if (!(d >= BOOK_LIMITS.depthMinCm && d <= BOOK_LIMITS.depthMaxCm)) {
+      setFormError(
+        `Depth must be between ${BOOK_LIMITS.depthMinCm} and ${BOOK_LIMITS.depthMaxCm} cm.`
+      );
       return;
     }
 
@@ -189,8 +213,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
       ref={sidebarRef}
       className={`sidebar ${
         isInventoryDropHover ? 'sidebar--drop-hover' : ''
-      }`}
+      } ${isMobileOpen ? 'sidebar--mobile-open' : ''}`}
     >
+      {/* Narrow-viewport Drawer Header */}
+      {onCloseMobile && (
+        <div className="sidebar__mobile-header">
+          <span className="sidebar__heading">Catalog &amp; Inventory</span>
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={onCloseMobile}
+            aria-label="Close catalog drawer"
+          >
+            <X size={16} />
+          </button>
+        </div>
+      )}
       {/* Return-to-Inventory Drag Overlay */}
       {isInventoryDropHover && (
         <div className="sidebar__drop-overlay">
@@ -231,7 +269,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               placeholder="e.g. Invisible Cities"
               value={title}
               onChange={(e) => setTitle(e.target.value)}
-              maxLength={120}
+              maxLength={BOOK_LIMITS.titleMaxLength}
             />
           </div>
 
@@ -301,8 +339,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 type="number"
                 className="mono"
                 step="0.1"
-                min="0.5"
-                max="60"
+                min={BOOK_LIMITS.heightMinCm}
+                max={BOOK_LIMITS.heightMaxCm}
                 value={height}
                 onChange={(e) => setHeight(e.target.value)}
                 title="Standing height of the book"
@@ -316,8 +354,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 type="number"
                 className="mono"
                 step="0.1"
-                min="0.2"
-                max="30"
+                min={BOOK_LIMITS.widthMinCm}
+                max={BOOK_LIMITS.widthMaxCm}
                 value={width}
                 onChange={(e) => setWidth(e.target.value)}
                 title="Spine thickness"
@@ -331,8 +369,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 type="number"
                 className="mono"
                 step="0.1"
-                min="0.5"
-                max="60"
+                min={BOOK_LIMITS.depthMinCm}
+                max={BOOK_LIMITS.depthMaxCm}
                 value={depth}
                 onChange={(e) => setDepth(e.target.value)}
                 title="Front-to-back cover depth"
@@ -511,4 +549,4 @@ export const Sidebar: React.FC<SidebarProps> = ({
       </div>
     </aside>
   );
-};
+});

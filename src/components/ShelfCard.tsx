@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useCallback, useMemo } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -24,7 +24,7 @@ import type {
 } from '../types';
 import type { TooltipInfo } from './BookTooltip';
 
-interface ShelfCardProps {
+export interface ShelfCardProps {
   shelf: Shelf;
   placedBooks: PlacedBookRect[];
   stats: ShelfStats;
@@ -33,22 +33,25 @@ interface ShelfCardProps {
   draggingBookId: string | null;
   ghost: (SnapResult & { book: Book; orientation: 'vertical' | 'horizontal' }) | null;
   isDropHover: boolean;
-  interiorRef: (el: HTMLDivElement | null) => void;
+  onRegisterInterior: (shelfId: string, el: HTMLDivElement | null) => void;
   onBookPointerDown: (
     e: React.PointerEvent,
     book: Book,
     placement: Placement
   ) => void;
   onBookDoubleClick: (book: Book, placement: Placement) => void;
+  onBookKeyDown?: (e: React.KeyboardEvent<HTMLButtonElement>, book: Book, placement: Placement) => void;
   onSelectBook: (bookId: string | null) => void;
   onReturnAllToInventory: (shelfId: string) => void;
-  onHoverBook: (info: TooltipInfo | null) => void;
+  onHoverBookStart: (info: TooltipInfo) => void;
+  onHoverBookMove: (clientX: number, clientY: number) => void;
+  onHoverBookEnd: () => void;
 }
 
 const FRAME_THICKNESS = 12;
 const FRAME_OFFSET = FRAME_THICKNESS + 1; // 12px padding + 1px border
 
-export const ShelfCard: React.FC<ShelfCardProps> = ({
+export const ShelfCard: React.FC<ShelfCardProps> = React.memo(({
   shelf,
   placedBooks,
   stats,
@@ -57,25 +60,21 @@ export const ShelfCard: React.FC<ShelfCardProps> = ({
   draggingBookId,
   ghost,
   isDropHover,
-  interiorRef,
+  onRegisterInterior,
   onBookPointerDown,
   onBookDoubleClick,
+  onBookKeyDown,
   onSelectBook,
   onReturnAllToInventory,
-  onHoverBook,
+  onHoverBookStart,
+  onHoverBookMove,
+  onHoverBookEnd,
 }) => {
   const { totalWidth, maxHeight } = getShelfBounds(shelf);
   const cutout = getCutoutRect(shelf);
 
   const widthPx = totalWidth * pxPerCm;
   const heightPx = maxHeight * pxPerCm;
-
-  // Build centimeter tick arrays for horizontal & vertical rulers
-  const maxXTick = Math.floor(totalWidth);
-  const xTicks = Array.from({ length: maxXTick + 1 }, (_, i) => i);
-
-  const maxYTick = Math.floor(maxHeight);
-  const yTicks = Array.from({ length: maxYTick + 1 }, (_, i) => i);
 
   // Zone guide position for L-shaped niches
   const zoneSplitX =
@@ -89,6 +88,54 @@ export const ShelfCard: React.FC<ShelfCardProps> = ({
     shelf.type === 'l-shape'
       ? +(shelf.totalWidth - shelf.tallWidth).toFixed(1)
       : null;
+
+  const yLabelStep = pxPerCm >= 18 ? 5 : 10;
+  const yLabels = useMemo(() => {
+    const labels: number[] = [];
+    const maxYTick = Math.floor(maxHeight);
+    for (let cm = 0; cm <= maxYTick; cm += yLabelStep) {
+      const nearTop = maxHeight - cm < 2.0;
+      const nearLeftStep =
+        shelf.type === 'l-shape' &&
+        shelf.tallSide === 'right' &&
+        Math.abs(shelf.lowHeight - cm) < 2.0;
+      if (!nearTop && !nearLeftStep) {
+        labels.push(cm);
+      }
+    }
+    return labels;
+  }, [maxHeight, shelf, yLabelStep]);
+
+  const xLabelStep = pxPerCm >= 18 ? 5 : 10;
+  const xLabels = useMemo(() => {
+    const labels: number[] = [];
+    const maxXTick = Math.floor(totalWidth);
+    for (let cm = 0; cm <= maxXTick; cm += xLabelStep) {
+      const nearEnd = totalWidth - cm < 2.6;
+      const nearSplit = zoneSplitX !== null && Math.abs(zoneSplitX - cm) < 2.4;
+      if (!nearEnd && !nearSplit) {
+        labels.push(cm);
+      }
+    }
+    return labels;
+  }, [totalWidth, xLabelStep, zoneSplitX]);
+
+  const rulerVars = useMemo(
+    () =>
+      ({
+        '--ruler-minor': `${pxPerCm}px`,
+        '--ruler-mid': `${pxPerCm * 5}px`,
+        '--ruler-major': `${pxPerCm * 10}px`,
+      }) as React.CSSProperties,
+    [pxPerCm]
+  );
+
+  const handleInteriorRef = useCallback(
+    (el: HTMLDivElement | null) => {
+      onRegisterInterior(shelf.id, el);
+    },
+    [onRegisterInterior, shelf.id]
+  );
 
   return (
     <section
@@ -168,40 +215,25 @@ export const ShelfCard: React.FC<ShelfCardProps> = ({
           )}
 
           <div className="shelf-stage__row">
-            {/* Left Vertical Centimeter Ruler */}
+            {/* Left Vertical Centimeter Ruler (CSS repeating-linear-gradient ticks) */}
             <div
               className="ruler-vertical ruler-vertical--left"
               style={{
+                ...rulerVars,
                 height: `${heightPx}px`,
                 marginTop: `${FRAME_OFFSET}px`,
               }}
             >
-              {yTicks.map((cm) => {
-                const isMajor = cm % 10 === 0;
-                const isMid = cm % 5 === 0 && !isMajor;
-                const nearTop = maxHeight - cm < 2.0;
-                const nearLeftStep =
-                  shelf.type === 'l-shape' &&
-                  shelf.tallSide === 'right' &&
-                  Math.abs(shelf.lowHeight - cm) < 2.0;
-                const showLabel =
-                  !nearTop &&
-                  !nearLeftStep &&
-                  (isMajor || (pxPerCm >= 18 && isMid));
-                return (
-                  <div
-                    key={cm}
-                    className={`ruler-tick-y ${
-                      isMajor ? 'major' : isMid ? 'mid' : 'minor'
-                    }`}
-                    style={{ bottom: `${cm * pxPerCm}px` }}
-                  >
-                    {showLabel && (
-                      <span className="ruler-label-y mono">{cm}</span>
-                    )}
-                  </div>
-                );
-              })}
+              <div className="ruler-vertical__ticks" aria-hidden="true" />
+              {yLabels.map((cm) => (
+                <span
+                  key={cm}
+                  className="ruler-label-y ruler-label-y--abs mono"
+                  style={{ bottom: `${cm * pxPerCm}px` }}
+                >
+                  {cm}
+                </span>
+              ))}
               {/* Exact top endpoint marker */}
               <div
                 className="ruler-tick-y endpoint"
@@ -232,7 +264,7 @@ export const ShelfCard: React.FC<ShelfCardProps> = ({
               }}
             >
               <div
-                ref={interiorRef}
+                ref={handleInteriorRef}
                 className="shelf-interior"
                 style={{
                   width: `${widthPx}px`,
@@ -302,8 +334,9 @@ export const ShelfCard: React.FC<ShelfCardProps> = ({
                   const showText = spineThicknessPx >= 11;
 
                   return (
-                    <div
+                    <button
                       key={book.id}
+                      type="button"
                       className={`placed-book ${
                         isHorizontal ? 'placed-book--horizontal' : 'placed-book--vertical'
                       } ${isSelected ? 'placed-book--selected' : ''} ${
@@ -317,13 +350,21 @@ export const ShelfCard: React.FC<ShelfCardProps> = ({
                         backgroundColor: book.color,
                         color: textColor,
                       }}
+                      aria-label={`${book.title}, ${
+                        isHorizontal ? 'lying flat' : 'standing'
+                      }, at X ${formatCm(placement.x)} cm, Y ${formatCm(
+                        placement.y
+                      )} cm. Use Arrow keys to move, R to rotate, Backspace to unplace, Delete to delete.`}
+                      aria-pressed={isSelected}
+                      onFocus={() => onSelectBook(book.id)}
                       onPointerDown={(e) => onBookPointerDown(e, book, placement)}
                       onDoubleClick={(e) => {
                         e.stopPropagation();
                         onBookDoubleClick(book, placement);
                       }}
+                      onKeyDown={(e) => onBookKeyDown?.(e, book, placement)}
                       onMouseEnter={(e) =>
-                        onHoverBook({
+                        onHoverBookStart({
                           book,
                           placement,
                           shelf,
@@ -331,16 +372,8 @@ export const ShelfCard: React.FC<ShelfCardProps> = ({
                           clientY: e.clientY,
                         })
                       }
-                      onMouseMove={(e) =>
-                        onHoverBook({
-                          book,
-                          placement,
-                          shelf,
-                          clientX: e.clientX,
-                          clientY: e.clientY,
-                        })
-                      }
-                      onMouseLeave={() => onHoverBook(null)}
+                      onMouseMove={(e) => onHoverBookMove(e.clientX, e.clientY)}
+                      onMouseLeave={onHoverBookEnd}
                     >
                       {/* Subtle bookbinding edge sheen */}
                       <div className="placed-book__sheen" />
@@ -368,35 +401,38 @@ export const ShelfCard: React.FC<ShelfCardProps> = ({
                           )}
                         </div>
                       )}
-                    </div>
+                    </button>
                   );
                 })}
 
-                {/* Snap Guide Lines while dragging */}
+                {/* Snap Guide Lines while dragging (GPU-composited translate3d) */}
                 {ghost && ghost.valid && ghost.guideX !== undefined && (
                   <div
                     className="snap-guide-x"
-                    style={{ left: `${ghost.guideX * pxPerCm}px` }}
+                    style={{
+                      transform: `translate3d(${ghost.guideX * pxPerCm}px, 0, 0)`,
+                    }}
                   />
                 )}
                 {ghost && ghost.valid && ghost.guideY !== undefined && ghost.guideY > 0 && (
                   <div
                     className="snap-guide-y"
-                    style={{ bottom: `${ghost.guideY * pxPerCm}px` }}
+                    style={{
+                      transform: `translate3d(0, ${-ghost.guideY * pxPerCm}px, 0)`,
+                    }}
                   />
                 )}
 
-                {/* Live Drag Ghost Preview */}
+                {/* Live Drag Ghost Preview (GPU-composited translate3d) */}
                 {ghost && (
                   <div
                     className={`drag-ghost ${
                       ghost.valid ? 'drag-ghost--valid' : 'drag-ghost--invalid'
                     }`}
                     style={{
-                      left: `${ghost.x * pxPerCm}px`,
-                      bottom: `${ghost.y * pxPerCm}px`,
                       width: `${ghost.w * pxPerCm}px`,
                       height: `${ghost.h * pxPerCm}px`,
+                      transform: `translate3d(${ghost.x * pxPerCm}px, ${-ghost.y * pxPerCm}px, 0)`,
                     }}
                   >
                     <div
@@ -438,38 +474,25 @@ export const ShelfCard: React.FC<ShelfCardProps> = ({
             )}
           </div>
 
-          {/* Bottom Horizontal Centimeter Ruler */}
+          {/* Bottom Horizontal Centimeter Ruler (CSS repeating-linear-gradient ticks) */}
           <div
             className="ruler-horizontal"
             style={{
+              ...rulerVars,
               width: `${widthPx}px`,
               marginLeft: `${40 + FRAME_OFFSET}px`,
             }}
           >
-            {xTicks.map((cm) => {
-              const isMajor = cm % 10 === 0;
-              const isMid = cm % 5 === 0 && !isMajor;
-              const nearEnd = totalWidth - cm < 2.6;
-              const nearSplit =
-                zoneSplitX !== null && Math.abs(zoneSplitX - cm) < 2.4;
-              const showLabel =
-                !nearEnd &&
-                !nearSplit &&
-                (isMajor || (pxPerCm >= 18 && isMid));
-              return (
-                <div
-                  key={cm}
-                  className={`ruler-tick-x ${
-                    isMajor ? 'major' : isMid ? 'mid' : 'minor'
-                  }`}
-                  style={{ left: `${cm * pxPerCm}px` }}
-                >
-                  {showLabel && (
-                    <span className="ruler-label-x mono">{cm}</span>
-                  )}
-                </div>
-              );
-            })}
+            <div className="ruler-horizontal__ticks" aria-hidden="true" />
+            {xLabels.map((cm) => (
+              <span
+                key={cm}
+                className="ruler-label-x mono"
+                style={{ left: `${cm * pxPerCm}px` }}
+              >
+                {cm}
+              </span>
+            ))}
             {/* Exact total width endpoint marker */}
             <div
               className="ruler-tick-x endpoint"
@@ -591,4 +614,4 @@ export const ShelfCard: React.FC<ShelfCardProps> = ({
       </div>
     </section>
   );
-};
+});

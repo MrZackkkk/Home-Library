@@ -9,7 +9,7 @@ import type {
   ShelfFitEvaluation,
   ShelfStats,
   SnapResult,
-} from '../types';
+} from '../types.js';
 
 export const EPS = 1e-4;
 export const SNAP_X_CM = 0.85;
@@ -149,16 +149,30 @@ export function validateRectInShelf(
   return { valid: true };
 }
 
+export interface SupportProfile {
+  totalWidth: number;
+  minX: number;
+  maxX: number;
+  hasSupport: boolean;
+}
+
 /**
- * Computes total horizontal width supported directly underneath `y` across shelf floor or top surfaces of other books.
+ * Computes supporting contact intervals directly underneath `y` across shelf floor or top surfaces of other books.
  */
-export function computeSupportWidth(
+export function computeSupportProfile(
   x: number,
   w: number,
   y: number,
   others: RectCm[]
-): number {
-  if (y <= EPS) return w;
+): SupportProfile {
+  if (y <= EPS) {
+    return {
+      totalWidth: w,
+      minX: x,
+      maxX: x + w,
+      hasSupport: true,
+    };
+  }
 
   const intervals: [number, number][] = [];
   for (const other of others) {
@@ -172,14 +186,25 @@ export function computeSupportWidth(
     }
   }
 
-  if (intervals.length === 0) return 0;
+  if (intervals.length === 0) {
+    return {
+      totalWidth: 0,
+      minX: x,
+      maxX: x,
+      hasSupport: false,
+    };
+  }
   intervals.sort((a, b) => a[0] - b[0]);
 
   let total = 0;
   let curStart = intervals[0][0];
   let curEnd = intervals[0][1];
+  const minX = intervals[0][0];
+  let maxX = intervals[0][1];
+
   for (let i = 1; i < intervals.length; i++) {
     const [s, e] = intervals[i];
+    if (e > maxX) maxX = e;
     if (s <= curEnd + EPS) {
       curEnd = Math.max(curEnd, e);
     } else {
@@ -189,11 +214,95 @@ export function computeSupportWidth(
     }
   }
   total += curEnd - curStart;
-  return total;
+
+  return {
+    totalWidth: total,
+    minX,
+    maxX,
+    hasSupport: true,
+  };
+}
+
+/**
+ * Computes total horizontal width supported directly underneath `y` across shelf floor or top surfaces of other books.
+ */
+export function computeSupportWidth(
+  x: number,
+  w: number,
+  y: number,
+  others: RectCm[]
+): number {
+  return computeSupportProfile(x, w, y, others).totalWidth;
 }
 
 function getMinimumRequiredSupport(w: number): number {
   return Math.min(w * 0.18, 0.45);
+}
+
+/**
+ * Checks whether a placement rectangle at (x, y) with width `w` is physically supported:
+ * - Always supported on the shelf floor (`y <= EPS`).
+ * - When stacked above other books, requires both sufficient contact width AND center-of-mass
+ *   balance (`x + w / 2` must lie within `[leftmostSupportX, rightmostSupportX]`), preventing
+ *   edge-sliver balancing while allowing realistic multi-book bridging.
+ */
+export function isPlacementSupported(
+  x: number,
+  w: number,
+  y: number,
+  others: RectCm[]
+): boolean {
+  if (y <= EPS) return true;
+  const profile = computeSupportProfile(x, w, y, others);
+  if (!profile.hasSupport) return false;
+
+  const minSupport = getMinimumRequiredSupport(w);
+  if (profile.totalWidth < minSupport - EPS) return false;
+
+  const centerOfMassX = x + w / 2;
+  return centerOfMassX >= profile.minX - EPS && centerOfMassX <= profile.maxX + EPS;
+}
+
+/**
+ * Validates an entire shelf's placements for bounds, L-cutout exclusion,
+ * zero overlap, and gravity/support stability.
+ */
+export function validateShelfPlacements(
+  shelf: Shelf,
+  placements: Placement[],
+  bookMap: Map<string, Pick<Book, 'width' | 'height'>>
+): { valid: true } | { valid: false; bookId: string; reason: string } {
+  const shelfPlacements = placements
+    .filter((p) => p.shelfId === shelf.id)
+    .sort((a, b) => (a.y !== b.y ? a.y - b.y : a.x - b.x));
+
+  const validatedRects: RectCm[] = [];
+
+  for (const p of shelfPlacements) {
+    const book = bookMap.get(p.bookId);
+    if (!book) {
+      return { valid: false, bookId: p.bookId, reason: 'Book not found' };
+    }
+    const { w, h } = getVisualDimensions(book, p.orientation);
+    const rect: RectCm = { x: p.x, y: p.y, w, h };
+
+    const check = validateRectInShelf(shelf, rect, validatedRects);
+    if (!check.valid) {
+      return { valid: false, bookId: p.bookId, reason: check.reason };
+    }
+
+    if (!isPlacementSupported(rect.x, rect.w, rect.y, validatedRects)) {
+      return {
+        valid: false,
+        bookId: p.bookId,
+        reason: 'Floating or insufficiently supported placement',
+      };
+    }
+
+    validatedRects.push(rect);
+  }
+
+  return { valid: true };
 }
 
 /**
@@ -215,15 +324,11 @@ export function getValidRestingHeights(
 
   const sorted = Array.from(candidates).sort((a, b) => a - b);
   const valid: number[] = [];
-  const minSupport = getMinimumRequiredSupport(w);
 
   for (const y of sorted) {
     const check = validateRectInShelf(shelf, { x, y, w, h }, others);
     if (!check.valid) continue;
-    if (y > EPS) {
-      const support = computeSupportWidth(x, w, y, others);
-      if (support < minSupport - EPS) continue;
-    }
+    if (!isPlacementSupported(x, w, y, others)) continue;
     valid.push(y);
   }
   return valid;

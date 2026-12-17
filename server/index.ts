@@ -1,23 +1,37 @@
 import 'dotenv/config';
 import { createApp } from './app.js';
-import { getAdminPassword, isProtectUserWritesEnabled } from './auth.js';
-import { initDatabase } from './db.js';
+import {
+  getBindHost,
+  getPort,
+  isProtectUserWritesEnabled,
+  isPublicPrivateFieldsEnabled,
+  parseTrustProxy,
+  validateStartupSecrets,
+} from './config.js';
+import { initDatabase } from './db/index.js';
 
-const PORT = Number(process.env.PORT || 3000);
-const HOST = process.env.HOST || '0.0.0.0';
+const secretCheck = validateStartupSecrets();
+if (!secretCheck.ok) {
+  console.error('[ShelfScale] Refusing to start due to insecure or missing secrets:');
+  for (const msg of secretCheck.errors) {
+    console.error(`  - ${msg}`);
+  }
+  console.error('Update your .env file (see .env.example) and restart the server.');
+  process.exit(1);
+}
+
+const PORT = getPort();
+const HOST = getBindHost();
 
 const db = initDatabase();
 const app = createApp(db);
 
-if (!getAdminPassword()) {
-  console.warn(
-    '[Auth] WARNING: ADMIN_PASSWORD is empty. Set ADMIN_PASSWORD in .env to enable /admin login.'
-  );
-}
-
 const server = app.listen(PORT, HOST, () => {
   console.log(
-    `[ShelfScale] Server listening on http://${HOST}:${PORT} (PROTECT_USER_WRITES=${isProtectUserWritesEnabled()})`
+    `[ShelfScale] Server listening on http://${HOST}:${PORT} ` +
+      `(PROTECT_USER_WRITES=${isProtectUserWritesEnabled()}, ` +
+      `PUBLIC_PRIVATE_FIELDS=${isPublicPrivateFieldsEnabled()}, ` +
+      `TRUST_PROXY=${String(parseTrustProxy())})`
   );
 });
 
