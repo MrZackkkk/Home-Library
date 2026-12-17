@@ -1,0 +1,138 @@
+================================================================================
+SHELFSCALE 2D — BOOKSHELF LAYOUT PLANNER (HELP & USER GUIDE)
+================================================================================
+
+1. HOW TO START THE PROGRAM
+--------------------------------------------------------------------------------
+Option A — Quick Start (PowerShell)
+  1. Open PowerShell.
+  2. Go to the project folder:
+       cd C:\Users\User\Desktop\lib
+  3. Add Node.js to your session PATH (needed if "node" or "npm" is not in your
+     default Windows PATH — this machine has Node.js bundled with Visual Studio):
+       $env:PATH = "E:\Visual Studio\MSBuild\Microsoft\VisualStudio\NodeJs;" + $env:PATH
+  4. (First time only, or if node_modules was deleted) Install dependencies:
+       npm install
+  5. Start the app:
+       npm run dev
+  6. Open your web browser and go to:
+       http://localhost:5173/
+
+To stop the server:
+  Press Ctrl + C inside the PowerShell window.
+
+Optional — Make "node" and "npm" work automatically in every terminal:
+  - Either install Node.js LTS from https://nodejs.org/
+  - Or add this folder to your Windows User Environment Variable "Path":
+      E:\Visual Studio\MSBuild\Microsoft\VisualStudio\NodeJs
+  After that, you only need to run:
+      cd C:\Users\User\Desktop\lib
+      npm run dev
+
+
+2. OTHER USEFUL COMMANDS
+--------------------------------------------------------------------------------
+Run the physics & collision self-tests:
+    npm run test:physics
+
+Build a production bundle (checks TypeScript + creates dist/):
+    npm run build
+
+Preview the production build locally (also saves to data/library.json):
+    npm run preview
+
+
+3. WHERE YOUR DATA IS SAVED (AUTO-PERSISTENCE & BACKUPS)
+--------------------------------------------------------------------------------
+- Every change you make (adding/editing/deleting/moving/rotating books,
+  editing shelf dimensions, or undo/redo) is automatically saved to:
+      C:\Users\User\Desktop\lib\data\library.json
+- A green pill in the top-right corner ("data/library.json") confirms saves.
+- Your layout survives browser refreshes and server restarts.
+- Backup buttons in the top bar:
+    * Export -> Downloads a dated .json copy of your entire catalog & layout.
+    * Import -> Restores a previously exported .json file and writes it to
+                data/library.json.
+
+
+4. HOW TO USE THE APP
+--------------------------------------------------------------------------------
+A. Adding & Managing Books (Left Sidebar)
+  - Fill in Title, Spine Color (color picker, HEX code like #C85A32, or preset
+    swatches), Height (standing height in cm), Width (spine thickness in cm),
+    and Depth (front-to-back cover depth in cm).
+  - Spine text contrast (black or white) is calculated automatically.
+  - Switch between "Unplaced" and "All Books" tabs to browse your catalog.
+  - Use the icons on any book card to Edit, Duplicate, or Delete it.
+
+B. Placing, Moving & Stacking Books (Drag & Drop)
+  - Drag any book from the "Unplaced" list onto any of the three shelves.
+  - Drag placed books anywhere within a shelf or across to another shelf.
+  - Drag a placed book back over the left sidebar to return it to inventory.
+  - Green dashed ghost = valid placement (snaps to walls, neighbor edges,
+    stack tops, and floor automatically via gravity).
+  - Red dashed ghost = blocked (overlaps another book, too tall/wide, or hits
+    the hatched L-shaped cabinet cutout).
+  - Hold ALT while dragging to disable horizontal magnetic snapping for free
+    millimeter positioning (gravity still applies).
+
+C. Rotating Books (Standing Vertical <-> Lying Flat Horizontal)
+  - While dragging a book: press R to rotate the live preview.
+  - On a placed book:
+      * Double-click the book, OR
+      * Click the book to select it, then press R, OR
+      * Click the "Rotate" button in the bottom selection bar.
+  - Horizontal books resting on the floor in L-Shaped Niche A or B can freely
+    cross the 17.0 cm / 17.4 cm open floor transition as long as their top
+    stays below the 17.8 cm low-zone ceiling.
+
+D. Depth Warnings & Shelf Free-Space Stats
+  - If a book's depth is greater than its shelf's depth, an amber warning badge
+    appears on the book and exact overhang (e.g. "Overhang: +1.5 cm") is shown
+    in the hover tooltip, bottom inspector bar, and shelf stats bar.
+  - Under each shelf, real-time analytics show:
+      * Occupied area vs. total usable interior area (cm^2 and %)
+      * Remaining free floor width (cm)
+      * Remaining vertical clearance (single value for Wall Shelf; separate
+        Tall Zone & Low Zone clearances for L-Shaped Niches)
+      * Book count and depth warning status
+  - Click "Return All to Inventory" on any shelf header to clear that shelf
+    without deleting books from your catalog.
+
+E. Editing Shelf Dimensions & Zooming
+  - Click "Edit Shelves" in the top bar to adjust exact cm measurements for:
+      1. Wall Shelf (default: 45.0 W x 25.0 H x 20.0 D cm)
+      2. L-Shaped Niche A — Tall Left
+         (default: 34.4 total W, 17.0 tall W x 27.4 H, 17.4 low W x 17.8 H,
+          22.0 D cm; top-right blocked cutout 17.4 x 9.6 cm)
+      3. L-Shaped Niche B — Tall Right (exact horizontal mirror of Niche A)
+  - Click "Reset Defaults" inside the modal to restore original measurements.
+  - Use -, +, 100%, or Fit in the top bar to zoom; all three shelves always
+    share the exact same cm-to-pixel scale.
+
+
+5. KEYBOARD SHORTCUTS
+--------------------------------------------------------------------------------
+  R                 Rotate selected placed book OR book currently being dragged
+  Double-click      Rotate clicked placed book in place
+  Alt (hold)        Disable horizontal magnetic snapping while dragging
+  Ctrl + Z          Undo
+  Ctrl + Y          Redo (also Ctrl + Shift + Z)
+  Esc               Cancel active drag, close modal, or deselect book
+
+
+6. TROUBLESHOOTING
+--------------------------------------------------------------------------------
+- "'npm' is not recognized":
+    Run the $env:PATH command from Section 1 (Step 3) in your PowerShell window
+    before running "npm run dev".
+
+- "Port 5173 is already in use":
+    The server is probably already running in another window — open
+    http://localhost:5173/ directly, or start on another port:
+      npm run dev -- --port 5174
+
+- Want to reset all books & layout back to the original 4 sample books?
+    Stop the server, delete data\library.json (or replace it from a backup),
+    and restart "npm run dev".
+================================================================================

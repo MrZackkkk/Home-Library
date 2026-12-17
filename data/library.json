@@ -1,0 +1,567 @@
+{
+  "version": 1,
+  "shelves": [
+    {
+      "id": "wall-shelf",
+      "name": "Wall Shelf",
+      "subtitle": "Rectangular",
+      "type": "rect",
+      "width": 45,
+      "height": 25,
+      "depth": 20
+    },
+    {
+      "id": "niche-a",
+      "name": "L-Shaped Niche A",
+      "subtitle": "Tall Left",
+      "type": "l-shape",
+      "tallSide": "left",
+      "totalWidth": 34.4,
+      "tallWidth": 17,
+      "tallHeight": 27.4,
+      "lowHeight": 17.8,
+      "depth": 22
+    },
+    {
+      "id": "niche-b",
+      "name": "L-Shaped Niche B",
+      "subtitle": "Tall Right (Mirrored)",
+      "type": "l-shape",
+      "tallSide": "right",
+      "totalWidth": 34.4,
+      "tallWidth": 17,
+      "tallHeight": 27.4,
+      "lowHeight": 17.8,
+      "depth": 22
+    }
+  ],
+  "books": [
+    {
+      "id": "book-mxrize0p-xl42bz",
+      "title": "Разбунтуваният човек",
+      "color": "#A47E13",
+      "height": 20,
+      "width": 2.5,
+      "depth": 13
+    },
+    {
+      "id": "book-mxrj1v7x-u86i7p",
+      "title": "Чужденецът",
+      "color": "#A47E13",
+      "height": 21,
+      "width": 1,
+      "depth": 14
+    },
+    {
+      "id": "book-mxrj93ri-fy5y5f",
+      "title": "Балади и разпади",
+      "color": "#A1AC94",
+      "height": 19.3,
+      "width": 1.8,
+      "depth": 12
+    },
+    {
+      "id": "book-mxrlznpy-8fw2ia",
+      "title": "Времеубежище",
+      "color": "#1597D1",
+      "height": 20.6,
+      "width": 3.4,
+      "depth": 13.5
+    },
+    {
+      "id": "book-mxrm6t9y-27eajw",
+      "title": "Градинарят и смъртта",
+      "color": "#F5E5CE",
+      "height": 20.7,
+      "width": 2.4,
+      "depth": 13.6
+    },
+    {
+      "id": "book-mxrmcoku-s3fmj3",
+      "title": "Навалица",
+      "color": "#2E5834",
+      "height": 19.9,
+      "width": 1.1,
+      "depth": 14.1
+    },
+    {
+      "id": "book-mxrme0n9-62qt5t",
+      "title": "Ноев Ковчег",
+      "color": "#FFFFFF",
+      "height": 21.6,
+      "width": 3,
+      "depth": 14.4
+    },
+    {
+      "id": "book-mxrmfkkt-lksksw",
+      "title": "Неосветени дворове",
+      "color": "#F7F9F8",
+      "height": 21.6,
+      "width": 3.3,
+      "depth": 14.5
+    },
+    {
+      "id": "book-mxrmgoon-cmy7mn",
+      "title": "1984",
+      "color": "#D2232A",
+      "height": 20.2,
+      "width": 3,
+      "depth": 13
+    },
+    {
+      "id": "book-mxrmia8t-stjqma",
+      "title": "Глътка въздух",
+      "color": "#415788",
+      "height": 20.1,
+      "width": 2.5,
+      "depth": 13.2
+    },
+    {
+      "id": "book-mxrmjdno-jehind",
+      "title": "Фермата на животните",
+      "color": "#2E2C54",
+      "height": 20,
+      "width": 1,
+      "depth": 13.1
+    },
+    {
+      "id": "book-mxrmlxdp-ifi14i",
+      "title": "Keep the Aspidistra Flying",
+      "color": "#01B0C1",
+      "height": 19.9,
+      "width": 1.7,
+      "depth": 12.8
+    },
+    {
+      "id": "book-mxrmn9xp-5yflgy",
+      "title": "1984 ENG",
+      "color": "#D10961",
+      "height": 19.9,
+      "width": 2,
+      "depth": 12.7
+    },
+    {
+      "id": "book-mxrmpffj-6zhddo",
+      "title": "На изток от рая",
+      "color": "#0BAFA6",
+      "height": 20.6,
+      "width": 4.7,
+      "depth": 13.4
+    },
+    {
+      "id": "book-mxrmrdmy-elsb3x",
+      "title": "Минало многократно време",
+      "color": "#68543B",
+      "height": 20.7,
+      "width": 1.4,
+      "depth": 13
+    },
+    {
+      "id": "book-mxrmssld-zs1grh",
+      "title": "Унищожение",
+      "color": "#808080",
+      "height": 21,
+      "width": 3.1,
+      "depth": 13.5
+    },
+    {
+      "id": "book-mxrmuose-tsusn4",
+      "title": "Иван Кондарев",
+      "color": "#76372E",
+      "height": 20.6,
+      "width": 3,
+      "depth": 14.5
+    },
+    {
+      "id": "book-mxrmw8md-xth3mi",
+      "title": "Антихрист",
+      "color": "#EAC063",
+      "height": 19.6,
+      "width": 2.6,
+      "depth": 13
+    },
+    {
+      "id": "book-mxrmybk6-n25oat",
+      "title": "Метаморфозата",
+      "color": "#A77E14",
+      "height": 22,
+      "width": 1.4,
+      "depth": 15
+    },
+    {
+      "id": "book-mxrn00o1-o11pp2",
+      "title": "Крадецът на праскови",
+      "color": "#907421",
+      "height": 21.5,
+      "width": 0.7,
+      "depth": 14.5
+    },
+    {
+      "id": "book-mxrn2c5h-xved5q",
+      "title": "За Хитлер, атомната бомба и цензурата",
+      "color": "#141B14",
+      "height": 21.5,
+      "width": 1.6,
+      "depth": 15
+    },
+    {
+      "id": "book-mxrn3nlh-4ab0aw",
+      "title": "И страж да бди на пост",
+      "color": "#869F41",
+      "height": 20,
+      "width": 2.2,
+      "depth": 15
+    },
+    {
+      "id": "book-mxrn4e5g-ru6hl7",
+      "title": "Да убиеш присмехулник",
+      "color": "#2B2D34",
+      "height": 20.5,
+      "width": 2.4,
+      "depth": 15
+    },
+    {
+      "id": "book-mxrn93si-ebcxot",
+      "title": "Под игото",
+      "color": "#980B11",
+      "height": 21,
+      "width": 5,
+      "depth": 13.5
+    },
+    {
+      "id": "book-mxrnavc7-056vfe",
+      "title": "Йордан Радичков събрани съчинения",
+      "color": "#617667",
+      "height": 24,
+      "width": 3.3,
+      "depth": 16.5
+    },
+    {
+      "id": "book-mxrnc8p0-q7yzrp",
+      "title": "Престъпление и наказание",
+      "color": "#272B2C",
+      "height": 24,
+      "width": 4.9,
+      "depth": 16.5
+    },
+    {
+      "id": "book-mxrndq84-5adw1s",
+      "title": "Бели нощи",
+      "color": "#534F4E",
+      "height": 21.4,
+      "width": 0.8,
+      "depth": 14.5
+    },
+    {
+      "id": "book-mxrngav0-i5f9af",
+      "title": "Разказът на прислужницата",
+      "color": "#AA2E24",
+      "height": 20.5,
+      "width": 3.8,
+      "depth": 13.5
+    },
+    {
+      "id": "book-mxrnhcdf-kk9j9q",
+      "title": "Противоотрова",
+      "color": "#2B2D34",
+      "height": 21,
+      "width": 1.5,
+      "depth": 14.5
+    },
+    {
+      "id": "book-mxrni6x7-vidmhx",
+      "title": "Боен клуб",
+      "color": "#B84A58",
+      "height": 20,
+      "width": 2,
+      "depth": 13
+    },
+    {
+      "id": "book-mxrnj2nw-a13vpu",
+      "title": "Детска литература",
+      "color": "#5C5387",
+      "height": 22,
+      "width": 4.2,
+      "depth": 15
+    },
+    {
+      "id": "book-mxrnkdgg-4akpmd",
+      "title": "Сънят на инфанта",
+      "color": "#4A6B4E",
+      "height": 20,
+      "width": 1.7,
+      "depth": 14.5
+    },
+    {
+      "id": "book-mxrnlutv-7yumui",
+      "title": "451 по фаренхайт",
+      "color": "#D9CFC1",
+      "height": 21,
+      "width": 2.2,
+      "depth": 14
+    },
+    {
+      "id": "book-mxrnnhup-qaceww",
+      "title": "Алексис Зорбас",
+      "color": "#4978A6",
+      "height": 20.5,
+      "width": 3.8,
+      "depth": 14.5
+    },
+    {
+      "id": "book-mxro2a1n-9bz9lq",
+      "title": "Естествен роман",
+      "color": "#D9CFC1",
+      "height": 20,
+      "width": 1.1,
+      "depth": 13
+    }
+  ],
+  "placements": [
+    {
+      "bookId": "book-mxrnj2nw-a13vpu",
+      "shelfId": "wall-shelf",
+      "x": 0,
+      "y": 0,
+      "orientation": "vertical"
+    },
+    {
+      "bookId": "book-mxrn4e5g-ru6hl7",
+      "shelfId": "wall-shelf",
+      "x": 4.2,
+      "y": 0,
+      "orientation": "vertical"
+    },
+    {
+      "bookId": "book-mxrn3nlh-4ab0aw",
+      "shelfId": "wall-shelf",
+      "x": 6.6,
+      "y": 0,
+      "orientation": "vertical"
+    },
+    {
+      "bookId": "book-mxrn2c5h-xved5q",
+      "shelfId": "wall-shelf",
+      "x": 8.8,
+      "y": 0,
+      "orientation": "vertical"
+    },
+    {
+      "bookId": "book-mxrmgoon-cmy7mn",
+      "shelfId": "wall-shelf",
+      "x": 10.4,
+      "y": 0,
+      "orientation": "vertical"
+    },
+    {
+      "bookId": "book-mxrmia8t-stjqma",
+      "shelfId": "wall-shelf",
+      "x": 13.4,
+      "y": 0,
+      "orientation": "vertical"
+    },
+    {
+      "bookId": "book-mxrmjdno-jehind",
+      "shelfId": "wall-shelf",
+      "x": 15.9,
+      "y": 0,
+      "orientation": "vertical"
+    },
+    {
+      "bookId": "book-mxrmn9xp-5yflgy",
+      "shelfId": "wall-shelf",
+      "x": 16.9,
+      "y": 0,
+      "orientation": "vertical"
+    },
+    {
+      "bookId": "book-mxrmlxdp-ifi14i",
+      "shelfId": "wall-shelf",
+      "x": 18.9,
+      "y": 0,
+      "orientation": "vertical"
+    },
+    {
+      "bookId": "book-mxrnlutv-7yumui",
+      "shelfId": "wall-shelf",
+      "x": 20.6,
+      "y": 0,
+      "orientation": "vertical"
+    },
+    {
+      "bookId": "book-mxrmpffj-6zhddo",
+      "shelfId": "wall-shelf",
+      "x": 22.8,
+      "y": 0,
+      "orientation": "horizontal"
+    },
+    {
+      "bookId": "book-mxrngav0-i5f9af",
+      "shelfId": "wall-shelf",
+      "x": 22.8,
+      "y": 4.7,
+      "orientation": "horizontal"
+    },
+    {
+      "bookId": "book-mxrni6x7-vidmhx",
+      "shelfId": "wall-shelf",
+      "x": 22.8,
+      "y": 8.5,
+      "orientation": "horizontal"
+    },
+    {
+      "bookId": "book-mxrnavc7-056vfe",
+      "shelfId": "niche-a",
+      "x": 0,
+      "y": 0,
+      "orientation": "vertical"
+    },
+    {
+      "bookId": "book-mxrmfkkt-lksksw",
+      "shelfId": "niche-a",
+      "x": 3.3,
+      "y": 0,
+      "orientation": "vertical"
+    },
+    {
+      "bookId": "book-mxrme0n9-62qt5t",
+      "shelfId": "niche-a",
+      "x": 6.6,
+      "y": 0,
+      "orientation": "vertical"
+    },
+    {
+      "bookId": "book-mxrmcoku-s3fmj3",
+      "shelfId": "niche-a",
+      "x": 9.6,
+      "y": 0,
+      "orientation": "vertical"
+    },
+    {
+      "bookId": "book-mxrn00o1-o11pp2",
+      "shelfId": "niche-a",
+      "x": 10.7,
+      "y": 0,
+      "orientation": "vertical"
+    },
+    {
+      "bookId": "book-mxrmuose-tsusn4",
+      "shelfId": "niche-a",
+      "x": 11.4,
+      "y": 0,
+      "orientation": "horizontal"
+    },
+    {
+      "bookId": "book-mxrm6t9y-27eajw",
+      "shelfId": "niche-a",
+      "x": 11.4,
+      "y": 3,
+      "orientation": "horizontal"
+    },
+    {
+      "bookId": "book-mxrlznpy-8fw2ia",
+      "shelfId": "niche-a",
+      "x": 11.4,
+      "y": 5.4,
+      "orientation": "horizontal"
+    },
+    {
+      "bookId": "book-mxrnkdgg-4akpmd",
+      "shelfId": "niche-a",
+      "x": 11.4,
+      "y": 8.8,
+      "orientation": "horizontal"
+    },
+    {
+      "bookId": "book-mxro2a1n-9bz9lq",
+      "shelfId": "niche-a",
+      "x": 11.4,
+      "y": 10.5,
+      "orientation": "horizontal"
+    },
+    {
+      "bookId": "book-mxrmw8md-xth3mi",
+      "shelfId": "niche-a",
+      "x": 11.4,
+      "y": 11.6,
+      "orientation": "horizontal"
+    },
+    {
+      "bookId": "book-mxrj93ri-fy5y5f",
+      "shelfId": "niche-a",
+      "x": 11.4,
+      "y": 14.2,
+      "orientation": "horizontal"
+    },
+    {
+      "bookId": "book-mxrmssld-zs1grh",
+      "shelfId": "niche-b",
+      "x": 1.3,
+      "y": 0,
+      "orientation": "horizontal"
+    },
+    {
+      "bookId": "book-mxrmybk6-n25oat",
+      "shelfId": "niche-b",
+      "x": 22.3,
+      "y": 0,
+      "orientation": "vertical"
+    },
+    {
+      "bookId": "book-mxrndq84-5adw1s",
+      "shelfId": "niche-b",
+      "x": 23.7,
+      "y": 0,
+      "orientation": "vertical"
+    },
+    {
+      "bookId": "book-mxrnc8p0-q7yzrp",
+      "shelfId": "niche-b",
+      "x": 24.5,
+      "y": 0,
+      "orientation": "vertical"
+    },
+    {
+      "bookId": "book-mxrn93si-ebcxot",
+      "shelfId": "niche-b",
+      "x": 29.4,
+      "y": 0,
+      "orientation": "vertical"
+    },
+    {
+      "bookId": "book-mxrnhcdf-kk9j9q",
+      "shelfId": "niche-b",
+      "x": 1.3,
+      "y": 3.1,
+      "orientation": "horizontal"
+    },
+    {
+      "bookId": "book-mxrj1v7x-u86i7p",
+      "shelfId": "niche-b",
+      "x": 1.3,
+      "y": 4.6,
+      "orientation": "horizontal"
+    },
+    {
+      "bookId": "book-mxrmrdmy-elsb3x",
+      "shelfId": "niche-b",
+      "x": 1.6,
+      "y": 5.6,
+      "orientation": "horizontal"
+    },
+    {
+      "bookId": "book-mxrnnhup-qaceww",
+      "shelfId": "niche-b",
+      "x": 1.8,
+      "y": 7,
+      "orientation": "horizontal"
+    },
+    {
+      "bookId": "book-mxrize0p-xl42bz",
+      "shelfId": "niche-b",
+      "x": 2.3,
+      "y": 10.8,
+      "orientation": "horizontal"
+    }
+  ]
+}
